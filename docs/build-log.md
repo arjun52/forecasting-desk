@@ -20,8 +20,20 @@ reaching 190k but only 11% for 195k.
 
 ## Day 2, Dec 29
 
-**Did:**
+**Did:** Deployed the collector to a Google Cloud e2-micro VM. SSH only works
+through Google's tunnel, and a direct connection to the server times out. The
+first automatic snapshot had all 508 open markets across the 12 series. Backups
+to my Mac run four times a day, with an alert if one fails or the data goes
+stale. The first copies matched the server's files exactly.
 
-**Decided:**
+**Decided:** Auto mode for local work, with ask rules on ssh, scp, rsync and
+gcloud. Rewind can't undo actions on a remote server or in the cloud, so those
+are the commands where I want to see each one before it runs. I used Google's
+tunnel instead of allowing one IP address, because mine will change at school.
 
-**Surprised / learned:**
+**Surprised / learned:** The collector worked on its first Linux run. The only
+thing that stopped the install was a safety check that expected the server's
+short name and got its full one. Claude's report said everything passed but left
+out the direct SSH test, the zone check and the first-run details until I asked.
+It also told me the first backup alert never appeared, and my own screenshot
+showed that it had.
