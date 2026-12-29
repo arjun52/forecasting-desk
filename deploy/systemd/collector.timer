@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the Kalshi snapshot collector every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+# Don't replay missed minutes; the next tick catches the current slot.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

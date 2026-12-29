@@ -12,6 +12,7 @@ from .client import ApiError, ApiResponse, KalshiClient
 from .clock import Clock, iso, parse_iso
 from .config import Config
 from .discovery import list_markets
+from .schedule import Event, slot_start
 
 log = logging.getLogger(__name__)
 
@@ -217,15 +218,22 @@ def _clock_offset(responses: list[ApiResponse]) -> float | None:
 
 
 def run_snapshot(config: Config, client: KalshiClient, clock: Clock,
-                 only_series: tuple[str, ...] | None = None) -> RunResult:
+                 only_series: tuple[str, ...] | None = None,
+                 burst: tuple[Event, ...] = ()) -> RunResult:
     """Collect once and write one new file.
 
-    A run limited to some series is saved as "manual", so it can never be
-    mistaken for a full pass.
+    A run limited to some series is saved as "manual", and one limited to
+    events near their close as "burst", so neither can be mistaken for a full
+    pass.
     """
     started = clock.now()
-    is_full = only_series is None
-    series_list = config.series if is_full else only_series
+    if burst:
+        requested = "burst"
+        targets = [(event.series, event.ticker) for event in burst]
+    else:
+        requested = "full" if only_series is None else "manual"
+        targets = [(series, None) for series in only_series or config.series]
+    is_full = requested == "full"
     config.data_dir.mkdir(parents=True, exist_ok=True)
     errors: list[str] = []
     warnings: list[str] = []
@@ -243,12 +251,13 @@ def run_snapshot(config: Config, client: KalshiClient, clock: Clock,
     want_meta = is_full and not _meta_done(config.data_dir, started)
     meta_lines: list[str] = []
     rows: list[dict] = []
-    series_info: dict[str, dict] = {}
+    listing_info: dict[str, dict] = {}   # by series, or by event in a burst
     good_listings: dict[str, set[str]] = {}
 
-    for series in series_list:
-        listing = list_markets(client, series)
-        errors += [f"{series}: {message}" for message in listing.errors]
+    for series, event in targets:
+        name = event or series
+        listing = list_markets(client, series, event)
+        errors += [f"{name}: {message}" for message in listing.errors]
         series_rows = []
         for market, response in listing.markets.values():
             if want_meta:
@@ -261,15 +270,19 @@ def run_snapshot(config: Config, client: KalshiClient, clock: Clock,
         active = sum(row["status"] == "active" for row in series_rows)
         if listing.ok:
             good_listings[series] = set(listing.markets)
-            if not active:
+            if not active and not event:
                 warnings.append(f"{series}: no active markets")
-        series_info[series] = {
+            if event and not listing.markets:
+                warnings.append(f"{event}: the API returned no markets for this event")
+        listing_info[name] = {
             "ok": listing.ok, "pages": listing.pages, "markets_listed": len(listing.markets),
             "rows": len(series_rows), "active": active, "errors": listing.errors,
         }
+        if event:
+            listing_info[name]["series_ticker"] = series
         rows += series_rows
 
-    collected = any(info["pages"] for info in series_info.values())
+    collected = any(info["pages"] for info in listing_info.values())
     uncached += _fetch_books(
         client, [row for row in rows if row["status"] != "finalized"],
         config.depth_levels, errors)
@@ -279,7 +292,7 @@ def run_snapshot(config: Config, client: KalshiClient, clock: Clock,
             errors.append(f"{row['ticker']}: missing or unreadable {row['field_errors']}")
 
     if want_meta and collected:
-        _check_series(client, series_list, meta_lines, errors)
+        _check_series(client, config.series, meta_lines, errors)
 
     vanished = _vanished(config.data_dir, good_listings) if is_full else []
     if vanished:
@@ -294,16 +307,17 @@ def run_snapshot(config: Config, client: KalshiClient, clock: Clock,
 
     slot = None
     if is_full:
-        minute = started.minute - started.minute % config.full_interval_minutes
-        slot = started.replace(minute=minute, second=0, microsecond=0)
+        slot = slot_start(started, config.full_interval_minutes)
+    elif burst:
+        slot = slot_start(started, 1)
 
-    run_type = ("full" if is_full else "manual") if collected else "failed"
+    run_type = requested if collected else "failed"
     header = {
         "kind": "header",
         "schema_version": SCHEMA_VERSION,
         "collector_version": __version__,
         "run_type": run_type,
-        "requested_type": "full" if is_full else "manual",
+        "requested_type": requested,
         "started_at": iso(started),
         "finished_at": iso(clock.now()),
         "scheduled_slot": iso(slot),
@@ -314,7 +328,8 @@ def run_snapshot(config: Config, client: KalshiClient, clock: Clock,
         "requests_sent": client.requests_sent,
         "row_count": len(rows),
         "book_error_count": sum("book_error" in row for row in rows),
-        "series": series_info,
+        "series": {} if burst else listing_info,
+        "events": listing_info if burst else {},
         "missing": vanished,
         "errors": errors,
         "warnings": warnings,
@@ -335,7 +350,7 @@ def run_snapshot(config: Config, client: KalshiClient, clock: Clock,
             "kind": "header", "schema_version": SCHEMA_VERSION, "run_type": "meta",
             "started_at": iso(started),
             # Judged on listings only: a failed book doesn't affect metadata.
-            "complete": all(info["ok"] for info in series_info.values()),
+            "complete": all(info["ok"] for info in listing_info.values()),
         }
         meta_path = storage.write_once(
             storage.snapshot_path(config.data_dir, started, "meta"),

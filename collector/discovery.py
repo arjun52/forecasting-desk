@@ -20,16 +20,18 @@ class SeriesListing:
         return not self.errors
 
 
-def list_markets(client: KalshiClient, series: str) -> SeriesListing:
+def list_markets(client: KalshiClient, series: str, event: str | None = None) -> SeriesListing:
     """Fetch all pages. On failure, keep the pages that arrived and note the error.
 
     There is no status filter, so paused and closed markets are included.
+    With an event, only that event's markets are listed.
     """
     listing = SeriesListing(series)
     cursor = ""
     seen_cursors = set()
     while True:
-        params = {"series_ticker": series, "limit": PAGE_LIMIT}
+        params = {"event_ticker": event} if event else {"series_ticker": series}
+        params["limit"] = PAGE_LIMIT
         if cursor:
             params["cursor"] = cursor
         try:

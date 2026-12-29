@@ -1,0 +1,104 @@
+"""The run lock, and a disposable summary of when each event closes.
+
+state/ is not part of the dataset. If it is deleted, the next tick rebuilds it
+from the newest full snapshot.
+"""
+
+import fcntl
+import json
+import logging
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+from . import storage
+from .clock import iso, parse_iso
+from .schedule import Event, slot_start
+
+log = logging.getLogger(__name__)
+
+READ_ERRORS = (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, StopIteration)
+
+
+@contextmanager
+def run_lock(data_dir: Path) -> Iterator[bool]:
+    """Yield True if we hold the lock, False if another run does.
+
+    The system releases the lock when the process ends, even after a crash.
+    """
+    directory = data_dir / "state"
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / "run.lock", "w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def slot_done(data_dir: Path, now: datetime, minutes: int) -> bool:
+    """Whether the current slot already has a full snapshot."""
+    slot = slot_start(now, minutes)
+    day = storage.snapshot_path(data_dir, now, "full").parent
+    for path in day.glob("[0-9]*_full.jsonl.gz"):
+        started = datetime.strptime(path.name.split("_")[0], "%Y%m%dT%H%M%S%z")
+        if slot_start(started, minutes) == slot:
+            return True
+    return False
+
+
+def load_events(data_dir: Path) -> tuple[Event, ...]:
+    """Events and close times, refreshed whenever there is a newer full snapshot."""
+    path = data_dir / "state" / "open_events.json"
+    saved = _read_state(path)
+    newest = next(storage.newest_first(data_dir, "full"), None)
+    if newest is not None and saved["source"] != newest.name:
+        try:
+            saved = _refresh(saved["events"], newest)
+        except READ_ERRORS as exc:
+            log.warning("cannot read %s, keeping earlier close times: %r", newest, exc)
+        else:
+            _write_state(path, saved)
+    return tuple(
+        Event(info["series"], ticker, tuple(parse_iso(t) for t in info["close_times"]))
+        for ticker, info in saved["events"].items())
+
+
+def _read_state(path: Path) -> dict:
+    empty = {"source": None, "events": {}}
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        for info in state["events"].values():
+            if (not isinstance(info["series"], str)
+                    or not all(parse_iso(t) for t in info["close_times"])):
+                raise ValueError("bad event entry")
+        return {"source": state["source"], "events": state["events"]}
+    except FileNotFoundError:
+        return empty
+    except READ_ERRORS as exc:
+        log.warning("rebuilding unreadable state file %s: %r", path, exc)
+        return empty
+
+
+def _refresh(earlier: dict, snapshot: Path) -> dict:
+    records = storage.read_records(snapshot)
+    series_ok = {name: info["ok"] for name, info in next(records)["series"].items()}
+    # If a series failed to list, what we knew about it before still stands.
+    times = {ticker: (info["series"], set(info["close_times"]))
+             for ticker, info in earlier.items() if series_ok.get(info["series"]) is False}
+    for row in records:
+        close = parse_iso(row["close_time"])
+        if row["event_ticker"] and close:
+            times.setdefault(row["event_ticker"], (row["series_ticker"], set()))[1].add(iso(close))
+    return {"source": snapshot.name,
+            "events": {ticker: {"series": series, "close_times": sorted(closes)}
+                       for ticker, (series, closes) in sorted(times.items())}}
+
+
+def _write_state(path: Path, state: dict) -> None:
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(state), encoding="utf-8")
+    os.replace(temporary, path)

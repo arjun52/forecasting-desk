@@ -79,7 +79,12 @@ class FakeKalshi:
         if path == "/exchange/status":
             return self.reply({"exchange_active": True, "trading_active": True})
         if path == "/markets":
-            return self.reply({"markets": self.series[params["series_ticker"]], "cursor": ""})
+            if "event_ticker" in params:
+                found = [m for group in self.series.values() for m in group
+                         if m["event_ticker"] == params["event_ticker"]]
+            else:
+                found = self.series[params["series_ticker"]]
+            return self.reply({"markets": found, "cursor": ""})
         if path == "/markets/orderbooks":
             tickers = params.get_list("tickers")
             if len(tickers) > 100:

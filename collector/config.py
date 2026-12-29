@@ -31,6 +31,8 @@ class Config:
     full_interval_minutes: int
     depth_levels: int
     finalized_retention_days: int
+    burst_before_minutes: int
+    burst_after_minutes: int
     data_dir: Path
 
 
@@ -86,6 +88,7 @@ def load_config(path: Path) -> Config:
     })
     snap = _section(raw, "snapshot", {
         "full_interval_minutes", "depth_levels", "finalized_retention_days",
+        "burst_before_minutes", "burst_after_minutes",
     })
     interval = _number(snap, "full_interval_minutes", whole=True)
     if 60 % interval:
@@ -106,5 +109,7 @@ def load_config(path: Path) -> Config:
         full_interval_minutes=interval,
         depth_levels=_number(snap, "depth_levels", whole=True),
         finalized_retention_days=_number(snap, "finalized_retention_days", whole=True),
+        burst_before_minutes=_number(snap, "burst_before_minutes", whole=True),
+        burst_after_minutes=_number(snap, "burst_after_minutes", whole=True),
         data_dir=(path.parent / storage["data_dir"]).resolve(),
     )

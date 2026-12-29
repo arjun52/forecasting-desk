@@ -30,7 +30,11 @@ run_deadline_seconds = 55
 full_interval_minutes = 15
 depth_levels = 10
 finalized_retention_days = 7
+# Every tick (one a minute) collects events closing within this window.
+burst_before_minutes = 30
+burst_after_minutes = 5
 
 [storage]
-# Relative to this file. snapshots/ and logs/ are created inside it.
+# Relative to this file, or set with --data-dir. snapshots/, state/ and logs/
+# are created inside it.
 data_dir = ".."

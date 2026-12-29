@@ -1,0 +1,36 @@
+[Unit]
+Description=Kalshi snapshot collector (one tick)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=collector
+Group=collector
+WorkingDirectory=/opt/forecasting-desk
+ExecStart=/opt/forecasting-desk/.venv/bin/python -m collector --data-dir /var/lib/collector tick
+# 1 means "saved, but incomplete"; the details are in the snapshot's header.
+SuccessExitStatus=1
+# The collector stops itself after 55 seconds of requests.
+TimeoutStartSec=90
+MemoryMax=300M
+
+# The only place it can write. Group members can read it, for backups.
+StateDirectory=collector
+StateDirectoryMode=0750
+UMask=0027
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native

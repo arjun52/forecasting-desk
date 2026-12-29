@@ -68,6 +68,7 @@ collector/
   discovery.py            # series -> markets in every status
   snapshot.py             # join markets and books into records
   schedule.py             # pure function: (now, state, config) -> what is due
+  state.py                # run lock and saved close times (disposable)
   storage.py              # write-once files
   lifecycle.py            # record observed closes and settlements
   gaps.py                 # find and record missed slots
