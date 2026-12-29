@@ -76,7 +76,8 @@ collector/
 deploy/README.md          # VM settings, hardening, install, backup
 deploy/systemd/           # collector and hash-publishing services and timers
 deploy/publish_hashes.sh  # commit and push the hash list (server)
-deploy/sync_snapshots.sh  # weekly private backup (run on the Mac)
+deploy/sync_snapshots.sh  # private backup (run on the Mac)
+deploy/daily_backup.sh    # runs it on a schedule, with alerts (Mac)
 tests/                    # made-up responses in the API's format, no real market data
 snapshots/  state/  logs/ # gitignored, never published
 README.md
@@ -112,7 +113,7 @@ All times are UTC, and paths come from config or flags, so the same command runs
 | Machine | `e2-micro` (x86, 1 GB RAM), `us-east1`, not preemptible |
 | Image | Ubuntu 24.04 LTS, x86 |
 | Disk | 30 GB **standard** persistent disk (the console may default to balanced) |
-| Network | Ephemeral external IP, Premium tier |
+| Network | Ephemeral external IP, Premium tier; SSH only through Google's IAP tunnel |
 
 - **systemd:** `collector.service` is a one-shot running `python -m collector tick` as an unprivileged user, with a read-only system, write access only to its data folder, and `MemoryMax=300M`. `collector.timer` starts it every minute.
 - **Memory:** series are fetched one at a time and trimmed to the stored fields at once. Ticks with nothing due exit before loading the HTTP library.
@@ -121,20 +122,20 @@ All times are UTC, and paths come from config or flags, so the same command runs
 
 `deploy/README.md` covers:
 1. **VM creation:** the settings above, no snapshot schedule, a budget alert.
-2. **Hardening:** SSH keys only, password and root login off; firewall allows inbound SSH only (delete the default RDP, ICMP and internal rules), ideally from the owner's IP; automatic security updates, with any reboot at 07:00 UTC, away from US release times; time sync checked with `chronyc tracking` or `timedatectl`.
+2. **Hardening:** SSH keys only, password and root login off; before the VM exists, the firewall is set to allow inbound SSH only from Google's IAP tunnel (`35.235.240.0/20`), and the default SSH, RDP, ICMP and internal rules are deleted. Access then doesn't depend on the owner's IP, which changes. SSH straight to the external IP must fail; automatic security updates, with any reboot at 07:00 UTC, away from US release times; time sync checked with `chronyc tracking` or `timedatectl`.
 3. **Install:** service user, clone over HTTPS (no credentials), venv, systemd units, checks.
 4. **Hash publishing:** creating the deploy key and repo (added in stage 3).
-5. **Backup:** running the sync and restoring from it. The IP can change after a stop, so the host is a setting.
+5. **Backup:** running the sync and restoring from it. The server is reached by an SSH alias through the tunnel, so its IP doesn't matter. The zone is set once, in a gcloud configuration.
 
 ## Private backup
 
-`deploy/sync_snapshots.sh`, run weekly on the Mac, pulls `snapshots/` from the server with `rsync` over SSH.
+`deploy/sync_snapshots.sh`, run four times a day on the Mac by `launchd` through `deploy/daily_backup.sh`, pulls `snapshots/` from the server with `rsync` over SSH.
 
 - It copies only new files, never deletes, and never overwrites an existing backup file.
 - The default destination is outside the repo, so it can't be committed.
 - It does a dry run first, prints the size, and stops above 250 MB unless told to continue.
 - **Egress:** about 125 MB a month for snapshots, estimated from one measurement, plus the collector's own requests. That is well within 1 GB.
-- It exits with an error if the sync fails, and prints the date of the newest file so a stalled collector is noticeable.
+- It exits with an error if the sync fails, and prints the date of the newest file so a stalled collector is noticeable. The scheduled job retries once, then shows a notification if the sync fails, the Google login has expired, or the newest data is over an hour old.
 - No Google Cloud disk snapshots are used.
 
 ## Storage format
