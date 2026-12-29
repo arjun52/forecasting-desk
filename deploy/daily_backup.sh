@@ -12,11 +12,14 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 destination=${COLLECTOR_BACKUP_DIR:-$HOME/kalshi-snapshot-backup}
 
+# Each alert starts with the local time the problem was detected.
 alert() {
-  echo "ALERT: $1"
+  local message
+  message="$(date '+%b %-d, %-I:%M %p'): $1"
+  echo "ALERT: $message"
   osascript -e 'on run argv' \
     -e 'display notification (item 1 of argv) with title "Kalshi backup problem"' \
-    -e 'end run' "$1"
+    -e 'end run' "$message"
   exit 1
 }
 

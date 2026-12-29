@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -59,7 +60,10 @@ def test_failed_runs_are_not_fresh_data(backup):
 
 def test_a_failed_backup_alerts_once(backup):
     done, alerts = backup(source=backup.tmp / "nowhere")
-    assert done.returncode == 1 and alerts == "Backup failed. See the backup log.\n"
+    assert done.returncode == 1
+    # One alert, starting with the local time, such as "Dec 29, 6:22 PM: ".
+    assert re.fullmatch(r"[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M: "
+                        r"Backup failed\. See the backup log\.\n", alerts)
 
 
 def test_an_expired_login_says_what_to_do(backup):
