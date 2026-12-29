@@ -97,7 +97,7 @@ README.md
 
 The scheduler does one thing: run `python -m collector tick` every minute. Each tick is a short-lived process that decides what is due and exits.
 
-1. **Full pass** if the current 15-minute UTC slot has no full snapshot yet. After downtime, the next tick catches the current slot.
+1. **Full pass** if the current 15-minute UTC slot has no full snapshot yet. After downtime, the next tick catches the current slot. If a listing or order book failed, the next ticks try again, up to three full snapshots per slot. Every attempt is kept.
 2. **Otherwise, burst** for any event with a market closing in the next 30 minutes or whose `close_time` passed in the last 5 minutes, whatever its status. The extra 5 minutes capture the observed close. It fetches only those events, also without a status filter, so a paused market keeps its one-minute snapshots.
 3. **Otherwise** exit without a network call.
 

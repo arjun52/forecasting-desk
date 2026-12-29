@@ -71,6 +71,45 @@ def test_a_failed_full_pass_is_retried_next_minute(tick, api):
     assert tick("12:16")[0].endswith("_full.jsonl.gz") and tick.code == 0
 
 
+def break_series(api, series="KXAAA"):
+    api.hooks.append(lambda r: httpx.Response(400)
+                     if r.url.params.get("series_ticker") == series else None)
+
+
+def test_a_partly_failed_full_pass_is_retried_next_minute(tick, api, config):
+    break_series(api)
+    tick("12:15")
+    partial_file = newest(config, "full")
+    content = partial_file.read_bytes()
+    assert storage.read_header(partial_file)["series"]["KXAAA"]["ok"] is False
+    api.hooks.clear()
+    assert tick("12:16") == ["20300102T121600Z_full.jsonl.gz"] and tick.code == 0
+    assert storage.read_header(newest(config, "full"))["complete"] is True
+    assert partial_file.read_bytes() == content     # kept, not replaced
+    assert tick("12:17") == []
+
+
+def test_failed_books_are_retried(tick, api):
+    api.hooks.append(lambda r: httpx.Response(400)
+                     if r.url.path.endswith("/orderbooks") else None)
+    tick("12:15")
+    api.hooks.clear()
+    assert tick("12:16") == ["20300102T121600Z_full.jsonl.gz"]
+    assert tick("12:17") == []
+
+
+def test_retries_stop_at_the_limit_and_start_again_next_slot(tick, api):
+    break_series(api)
+    made = [len(tick(f"12:{minute}")) for minute in range(15, 31)]
+    assert made == [1, 1, 1] + [0] * 12 + [1]
+
+
+def test_an_odd_field_is_not_retried(tick, api):
+    api.series["KXAAA"] = [market("KXAAA-30JAN03-T1", volume_fp=None)]
+    tick("12:15")
+    assert tick.code == 1 and tick("12:16") == []
+
+
 @pytest.mark.parametrize("status", ["active", "inactive", "closed"])
 def test_bursts_fetch_only_the_closing_event(tick, api, config, status):
     closing_soon(api, status)
@@ -136,10 +175,10 @@ def test_close_times_survive_a_failed_series_listing(tick, api):
     closing_soon(api)
     tick("12:15")
     tick("12:16")
-    api.hooks.append(lambda r: httpx.Response(400)
-                     if r.url.params.get("series_ticker") == "KXAAA" else None)
-    tick("12:45")
-    assert tick.code == 1
+    break_series(api)
+    for when in ("12:45", "12:46", "12:47"):    # until the retries run out
+        tick(when)
+        assert tick.code == 1
     assert tick("12:59")[0].endswith("_burst.jsonl.gz")
 
 
@@ -149,6 +188,7 @@ def test_an_unreadable_snapshot_does_not_stop_ticks(tick, api, config):
     known = load_events(config.data_dir)
     storage.write_once(newest(config, "full").with_name("20300102T124500Z_full.jsonl.gz"), b"junk")
     assert load_events(config.data_dir) == known
+    assert tick("12:46") == ["20300102T124600Z_full.jsonl.gz"]
     assert tick("12:59")[0].endswith("_burst.jsonl.gz")
 
 

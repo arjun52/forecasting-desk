@@ -19,6 +19,8 @@ from .schedule import Event, slot_start
 
 log = logging.getLogger(__name__)
 
+MAX_FULL_PER_SLOT = 3   # stops a lasting fault causing a full pass every minute
+
 READ_ERRORS = (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, StopIteration)
 
 
@@ -40,14 +42,29 @@ def run_lock(data_dir: Path) -> Iterator[bool]:
 
 
 def slot_done(data_dir: Path, now: datetime, minutes: int) -> bool:
-    """Whether the current slot already has a full snapshot."""
+    """Whether the current slot needs no (further) full snapshot.
+
+    One with a failed listing or book is retried on later ticks, up to a limit.
+    Each attempt is kept as its own file.
+    """
     slot = slot_start(now, minutes)
     day = storage.snapshot_path(data_dir, now, "full").parent
-    for path in day.glob("[0-9]*_full.jsonl.gz"):
-        started = datetime.strptime(path.name.split("_")[0], "%Y%m%dT%H%M%S%z")
-        if slot_start(started, minutes) == slot:
-            return True
-    return False
+    attempts = [
+        path for path in day.glob("[0-9]*_full.jsonl.gz")
+        if slot_start(datetime.strptime(path.name.split("_")[0], "%Y%m%dT%H%M%S%z"),
+                      minutes) == slot]
+    return len(attempts) >= MAX_FULL_PER_SLOT or any(map(_nothing_to_retry, attempts))
+
+
+def _nothing_to_retry(path: Path) -> bool:
+    # Not "complete": that is also false for an odd field, which a retry can't fix.
+    try:
+        header = storage.read_header(path)
+        return (header["book_error_count"] == 0
+                and all(info["ok"] for info in header["series"].values()))
+    except READ_ERRORS as exc:
+        log.warning("cannot read %s, so its slot is not done: %r", path, exc)
+        return False
 
 
 def load_events(data_dir: Path) -> tuple[Event, ...]:

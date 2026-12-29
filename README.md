@@ -22,7 +22,8 @@ python3 -m venv .venv
 
 `tick` is meant to run every minute. It takes a full snapshot once per 15-minute
 slot, and a snapshot every minute for events from 30 minutes before a market
-closes until 5 minutes after. Otherwise it exits without using the network.
+closes until 5 minutes after. If a listing or order book fails, the full snapshot
+is retried on the next ticks, up to three per slot. Otherwise it exits without using the network.
 `--data-dir DIR`, given before the command, stores everything somewhere else.
 
 To run it on a server, see [deploy/README.md](deploy/README.md).
