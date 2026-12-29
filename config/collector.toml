@@ -1,0 +1,36 @@
+# Series only. Market tickers are discovered on every run, never listed here.
+series = [
+  "KXJOBLESSCLAIMS",  # initial jobless claims, weekly
+  "KX30YMORTW",       # 30-year mortgage rate, weekly (Freddie Mac PMMS)
+  "KXAAAGASW",        # US gas price, weekly (AAA)
+  "KXTSAW",           # TSA check-ins, weekly average
+  "KXCPI",            # CPI month over month
+  "KXCPIYOY",         # CPI year over year
+  "KXCPICORE",        # core CPI month over month
+  "KXCPICOREYOY",     # core CPI year over year
+  "KXPAYROLLS",       # payrolls
+  "KXU3",             # unemployment rate
+  "KXPCECORE",        # core PCE month over month
+  "KXUSRETAIL",       # retail sales month over month
+]
+
+[api]
+# The read host. It does not accept orders.
+base_url = "https://external-api-read.kalshi.com/trade-api/v2"
+
+[requests]
+per_second = 1.0
+max_attempts = 4
+backoff_base_seconds = 1.0
+backoff_max_seconds = 15.0
+timeout_seconds = 10
+run_deadline_seconds = 55
+
+[snapshot]
+full_interval_minutes = 15
+depth_levels = 10
+finalized_retention_days = 7
+
+[storage]
+# Relative to this file. snapshots/ and logs/ are created inside it.
+data_dir = ".."
