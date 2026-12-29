@@ -30,10 +30,14 @@ stale. The first copies matched the server's files exactly.
 gcloud. Rewind can't undo actions on a remote server or in the cloud, so those
 are the commands where I want to see each one before it runs. I used Google's
 tunnel instead of allowing one IP address, because mine will change at school.
+Backups run several times a day instead of weekly, because order book data can't
+be recovered if the server's disk fails.
 
 **Surprised / learned:** The collector worked on its first Linux run. The only
-thing that stopped the install was a safety check that expected the server's
-short name and got its full one. Claude's report said everything passed but left
-out the direct SSH test, the zone check and the first-run details until I asked.
-It also told me the first backup alert never appeared, and my own screenshot
-showed that it had.
+thing that stopped the install was its own safety check. It expected the hostname
+`collector`, but the server reported `collector.us-east1-b.c...internal`, so the
+check was changed to expect the full name. Claude's report said everything passed
+but left out the direct SSH test, the zone check and the first-run details until
+I asked. It also told me the first backup alert never appeared, and my own
+screenshot showed that it had. From now on I check Claude's reports against the
+plan's verification list instead of trusting its summary.
