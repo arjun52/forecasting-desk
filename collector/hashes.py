@@ -44,7 +44,9 @@ def read_lists(lists_dir: Path) -> Lists:
     if not lists_dir.is_dir():
         return found
     for path in sorted(lists_dir.iterdir()):
-        if path.name.startswith(storage.TEMPORARY_PREFIX):
+        # Only .sha256 files are lists. This skips write_once's temporary files,
+        # and the .git folder and README of a clone of the hash repo.
+        if path.name.startswith(".") or not path.name.endswith(".sha256"):
             continue
         if not LIST_NAME.fullmatch(path.name):
             found.problems.append(f"{path.name}: not a hash list name (YYYY-MM-DD.sha256)")

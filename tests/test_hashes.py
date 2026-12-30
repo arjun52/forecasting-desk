@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 from datetime import datetime, timezone
@@ -198,3 +199,52 @@ def test_a_path_listed_with_two_hashes_fails(data):
 def test_no_lists_is_a_failure(data):
     report, text = check(data)
     assert report.failed and "no hash lists found" in text
+
+
+# --- checking against a clone of the hash repo ---
+
+GIT_ENV = os.environ | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def git(*args, cwd):
+    subprocess.run(["git", "-c", "user.name=Someone", "-c", "user.email=someone@example.invalid",
+                    *args], cwd=cwd, env=GIT_ENV, check=True, capture_output=True)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git is not installed")
+def test_verify_works_against_a_clone_of_the_hash_repo(data, tmp_path_factory):
+    """As in deploy/README.md section 9d: the clone also holds .git/ and a README."""
+    written = hashes.write_due_list(data, JAN3)
+    github = tmp_path_factory.mktemp("github")
+    git("init", "-q", "-b", "main", cwd=github)
+    (github / "README.md").write_text("# Hash lists\n")
+    shutil.copy(written, github)
+    git("add", ".", cwd=github)
+    git("commit", "-q", "-m", "Add hash lists", cwd=github)
+    clone = tmp_path_factory.mktemp("mac") / "hash-lists"
+    git("clone", "-q", str(github), str(clone), cwd=github)
+    assert (clone / ".git").is_dir() and (clone / "README.md").is_file()
+    assert (clone / "2030-01-02.sha256").read_bytes() == written.read_bytes()
+
+    report = hashes.verify(data / "snapshots", clone)
+    text = "\n".join(hashes.describe(report))
+    assert report.problems == [], text
+    assert report.lists == ["2030-01-02.sha256"] and report.checked == 6
+    assert not report.failed and "Result: OK" in text
+
+
+def test_only_sha256_files_are_lists_but_bad_list_names_still_fail(data):
+    hashes.write_due_list(data, JAN3)
+    folder = data / "hashes"
+    (folder / "README.md").write_text("notes\n")
+    (folder / ".DS_Store").write_bytes(b"\0")
+    (folder / ".git").mkdir()
+    report, text = check(data)
+    assert report.problems == [] and not report.failed, text
+
+    (folder / "notes.sha256").write_text("")
+    (folder / "2030-1-3.sha256").write_text("")
+    report, text = check(data)
+    assert report.failed and len(report.problems) == 2
+    assert "PROBLEM: 2030-1-3.sha256: not a hash list name (YYYY-MM-DD.sha256)" in text
+    assert "PROBLEM: notes.sha256: not a hash list name (YYYY-MM-DD.sha256)" in text
