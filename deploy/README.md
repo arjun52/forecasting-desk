@@ -514,9 +514,40 @@ sudo journalctl -u publish-hashes.service -n 5 --no-pager
 
 The `cmp` loop must print nothing before you start the service.
 
+**If it says the clone has uncommitted changes or untracked files**, a run was most
+likely killed outright (systemd's last resort after a timeout) between copying a list
+in and committing it. A run that fails, or is stopped the normal way, takes the copied
+lists out again by itself. Look first:
+
+```
+cd /
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo status --short
+```
+
+Go on only if every line is a `.sha256` file marked `A` or `??`. Unstage them and see
+what would be removed:
+
+```
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo reset --quiet
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo clean -n -- '*.sha256'
+```
+
+If every file listed is also in `/var/lib/collector/hashes/`, remove them and run the
+publisher, which copies them in again:
+
+```
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo clean -f -- '*.sha256'
+sudo systemctl start publish-hashes.service
+sudo journalctl -u publish-hashes.service -n 5 --no-pager
+```
+
+If git says `index.lock` exists, check that `systemctl is-active publish-hashes.service`
+says `inactive`, then remove the lock left by the killed run with
+`sudo -u hashpub rm /var/lib/hashpub/hash-repo/.git/index.lock`. If `status` shows
+anything else, such as a changed or deleted list, find out what changed it first.
+
 The publisher also refuses if a list in the clone differs from the collector's copy
-(`REFUSED: ... differs from the collector's copy`), or if the clone has changes or
-untracked files. Don't edit files in the clone by hand.
+(`REFUSED: ... differs from the collector's copy`). Don't edit files in the clone by hand.
 
 ## 9. Update to stage 3 (records and hash lists)
 

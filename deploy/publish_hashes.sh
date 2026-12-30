@@ -13,7 +13,8 @@
 # See deploy/README.md, "If the publisher refuses".
 #
 # A failed fetch or push exits 1; the next run tries again, and pushes every
-# commit not yet pushed.
+# commit not yet pushed. A run that fails between copying lists in and
+# committing them takes them out again.
 set -euo pipefail
 
 usage() { echo "usage: $0 LISTS_DIR CLONE_DIR" >&2; exit 2; }
@@ -67,18 +68,33 @@ for name in *.sha256; do
   [ -e "$lists/$name" ] || echo "Warning: $name is in the clone but not in $lists." >&2
 done
 
+# Take the new lists out of the clone again: unstage them and delete the copies.
+# A list already in HEAD stays, in case the run was stopped just as the commit
+# finished; the next run then pushes that commit.
+undo() {
+  for name in "${new[@]}"; do
+    git cat-file -e "HEAD:$name" 2>/dev/null && continue
+    git rm --cached --quiet --ignore-unmatch -f -- "$name" >/dev/null 2>&1 || true
+    rm -f -- "$name" || true
+  done
+}
+
 if [ ${#new[@]} -gt 0 ]; then
+  # From the first copy until the commit is made, any exit (a failed command, a
+  # refusal, or systemd stopping the run) takes the new lists out again, so the
+  # next run finds a clean clone and starts over.
+  trap undo EXIT
+  trap 'exit 1' TERM INT HUP
   for name in "${new[@]}"; do
     cp "$lists/$name" "$name"
     chmod 444 "$name"
   done
   git add -- "${new[@]}"
   if [ "$(git diff --cached --name-only | sort)" != "$(printf '%s\n' "${new[@]}" | sort)" ]; then
-    git reset --quiet -- "${new[@]}" 2>/dev/null || git rm --cached --quiet -- "${new[@]}"
-    rm -f -- "${new[@]}"
     refuse "the files to commit were not exactly the new lists"
   fi
   git "${author[@]}" commit --quiet -m "Add hash lists: ${new[*]%.sha256}"
+  trap - EXIT    # committed: from here a failed push keeps the commit for next run
   echo "Committed ${#new[@]} new list(s): ${new[*]}"
   has_head=yes
 fi

@@ -235,7 +235,6 @@ def test_the_units_run_as_the_publisher_user():
 
 # --- review findings ---
 
-@pytest.mark.xfail(strict=True, reason="review F7: the fix changes publish_hashes.sh; needs Arjun")
 def test_a_run_that_fails_after_copying_does_not_stop_publishing(hub):
     """F7: if a run fails after copying a list in (here the commit fails, as it would
     on a full disk), the clone is left as it was and the next run publishes."""
@@ -301,3 +300,20 @@ def test_a_restored_server_gets_its_lists_back_and_keeps_publishing(hub, tmp_pat
     assert "/var/lib/collector/hashes/" in restoring
     assert (restoring.index("/var/lib/collector/hashes/")
             < restoring.index("Then start the timer"))
+
+
+def test_a_run_stopped_as_the_commit_finishes_keeps_the_commit(hub):
+    """F7: if systemd stops a run while the commit is being made and the commit still
+    finishes, the committed list stays, and the next run pushes it."""
+    hub.add_list("2030-01-01")
+    hook = hub.clone / ".git" / "hooks" / "pre-commit"
+    # Send TERM to the publisher script (the parent of git), then let the commit go on.
+    hook.write_text('#!/bin/sh\nkill -TERM "$(ps -o ppid= -p "$PPID" | tr -d " ")"\nexit 0\n')
+    hook.chmod(0o755)
+    stopped = hub()
+    assert stopped.returncode == 1 and "Committed" not in stopped.stdout
+    hook.unlink()
+    assert git("status", "--porcelain", cwd=hub.clone) == ""
+    done = hub()
+    assert done.returncode == 0, done.stderr
+    assert hub.on_github() == ["2030-01-01.sha256", "README.md"]
