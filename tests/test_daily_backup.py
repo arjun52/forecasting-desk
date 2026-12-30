@@ -2,6 +2,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -16,8 +17,12 @@ pytestmark = pytest.mark.skipif(not shutil.which("rsync"), reason="rsync is not 
 def backup(tmp_path):
     """Run the script with a stand-in for osascript that records each alert."""
     server, tools, alerts = tmp_path / "server", tmp_path / "bin", tmp_path / "alerts"
-    server.mkdir()
-    tools.mkdir()
+    hashes = tmp_path / "hashes"
+    for folder in (server, tools, hashes):
+        folder.mkdir()
+    now = int(time.time())
+    # The list the script expects: yesterday's, or the day before just after midnight UTC.
+    (hashes / f"{list_day(now)}.sha256").write_text("")
 
     def tool(name, body):
         (tools / name).write_text(f"#!/bin/sh\n{body}\n")
@@ -27,16 +32,24 @@ def backup(tmp_path):
         made = datetime.now(timezone.utc) - timedelta(minutes=minutes_old)
         (server / f"{made:%Y%m%dT%H%M%SZ}_{kind}.jsonl.gz").write_text("x")
 
-    def run(source=server):
+    def run(source=server, now=now):
         env = os.environ | {"COLLECTOR_BACKUP_DIR": str(tmp_path / "my backup"),
                             "COLLECTOR_RETRY_SECONDS": "0",
+                            "COLLECTOR_HASHES_SOURCE": str(hashes),
+                            "COLLECTOR_NOW_EPOCH": str(now),
                             "PATH": f"{tools}:{os.environ['PATH']}"}
         done = subprocess.run([str(SCRIPT), str(source)], env=env, capture_output=True, text=True)
         return done, alerts.read_text() if alerts.exists() else ""
 
     tool("osascript", f'for last; do :; done; echo "$last" >> "{alerts}"')
-    run.add, run.tool, run.tmp = add, tool, tmp_path
+    run.add, run.tool, run.tmp, run.hashes, run.server = add, tool, tmp_path, hashes, server
     return run
+
+
+def list_day(epoch: int) -> str:
+    moment = datetime.fromtimestamp(epoch, timezone.utc)
+    back = 2 if moment.strftime("%H%M") < "0015" else 1
+    return (moment - timedelta(days=back)).strftime("%Y-%m-%d")
 
 
 def test_fresh_data_is_quiet(backup):
@@ -44,6 +57,7 @@ def test_fresh_data_is_quiet(backup):
     done, alerts = backup()
     assert done.returncode == 0, done.stdout + done.stderr
     assert "New files: 1" in done.stdout and alerts == ""
+    assert "present on the server" in done.stdout
 
 
 def test_old_data_alerts(backup):
@@ -78,3 +92,57 @@ def test_one_failure_is_retried_quietly(backup):
                          f'exec "{shutil.which("rsync")}" "$@"')
     done, alerts = backup()
     assert done.returncode == 0 and "trying once more" in done.stdout and alerts == ""
+
+
+# --- the hash list check (stage 3) ---
+
+def at(text):
+    return int(datetime.fromisoformat(text).timestamp())
+
+
+def test_a_missing_hash_list_alerts_with_its_date(backup):
+    backup.add(10)
+    for path in backup.hashes.iterdir():
+        path.unlink()
+    done, alerts = backup(now=at("2030-01-03T14:00:00+00:00"))
+    assert done.returncode == 1
+    assert alerts.endswith(": Hash list for 2030-01-02 is missing on the server.\n")
+    assert alerts.count("\n") == 1
+
+
+def test_just_after_midnight_the_day_before_is_checked(backup):
+    backup.add(10)
+    (backup.hashes / "2030-01-01.sha256").write_text("")
+    done, alerts = backup(now=at("2030-01-03T00:10:00+00:00"))
+    assert alerts == "" and "Hash list for 2030-01-01: present" in done.stdout
+    assert "missing" in backup(now=at("2030-01-03T00:20:00+00:00"))[1]
+
+
+def test_a_failed_check_is_not_called_missing(backup):
+    backup.add(10)
+    real = shutil.which("rsync")
+    backup.tool("rsync", f'case "$*" in *--list-only*) exit 12;; esac\nexec "{real}" "$@"')
+    done, alerts = backup()
+    assert done.returncode == 1 and "Could not check the hash list" in alerts
+    assert "(rsync exit 12)" in alerts and "missing" not in alerts
+
+
+def test_stale_data_alerts_before_the_hash_list(backup):
+    backup.add(70)
+    for path in backup.hashes.iterdir():
+        path.unlink()
+    alerts = backup()[1]
+    assert "may have stopped" in alerts and "Hash list" not in alerts
+
+
+def test_record_files_do_not_count_as_fresh_data(backup):
+    """Lifecycle and gap files are newer than the data but are not market data."""
+    backup.add(70)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    for folder, name in (("lifecycle", f"{stamp}.jsonl.gz"), ("gaps", f"{stamp}_gap.json")):
+        (backup.server / folder).mkdir()
+        (backup.server / folder / name).write_text("x")
+    done, alerts = backup()
+    assert "may have stopped" in alerts
+    newest = re.search(r"Newest file in the backup: (\S+)", done.stdout).group(1)
+    assert newest.endswith("_full.jsonl.gz")

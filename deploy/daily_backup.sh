@@ -6,6 +6,9 @@
 #
 # Uses the same settings as sync_snapshots.sh, plus:
 #   COLLECTOR_RETRY_SECONDS  wait before the one retry; default 60
+#   COLLECTOR_HASHES_SOURCE  where the server keeps its hash lists;
+#                            default HOST:/var/lib/collector/hashes
+#   COLLECTOR_NOW_EPOCH      the time to use instead of now (for tests)
 set -uo pipefail
 
 [ $# -eq 1 ] || { echo "usage: $0 HOST" >&2; exit 2; }
@@ -46,4 +49,26 @@ newest=$(find "$destination" -type f \( -name '[0-9]*_full.jsonl.gz' -o -name '[
 cutoff=$(date -u -v-1H +%Y%m%dT%H%M%SZ 2>/dev/null || date -u -d '1 hour ago' +%Y%m%dT%H%M%SZ)
 if [[ -z $newest || ${newest%%_*} < $cutoff ]]; then
   alert "No new market data for over an hour. The collector may have stopped."
+fi
+
+# Yesterday's hash list (UTC days) should be on the server. It is written at the
+# first tick after midnight UTC, so just after midnight check the day before.
+utc() {   # utc EPOCH FORMAT, on macOS or Linux
+  date -u -r "$1" "+$2" 2>/dev/null || date -u -d "@$1" "+$2"
+}
+now=${COLLECTOR_NOW_EPOCH:-$(date -u +%s)}
+hour_minute=$(utc "$now" %H%M)
+days_back=1
+if (( 10#$hour_minute < 15 )); then days_back=2; fi
+day=$(utc $((now - days_back * 86400)) %Y-%m-%d)
+hashes_source=${COLLECTOR_HASHES_SOURCE:-$1:/var/lib/collector/hashes}
+if check=$(rsync --list-only "${hashes_source%/}/$day.sha256" 2>&1); then
+  echo "Hash list for $day: present on the server."
+else
+  status=$?
+  echo "$check"
+  if [ "$status" -eq 23 ]; then
+    alert "Hash list for $day is missing on the server."
+  fi
+  alert "Could not check the hash list for $day (rsync exit $status)."
 fi
