@@ -248,3 +248,29 @@ def test_only_sha256_files_are_lists_but_bad_list_names_still_fail(data):
     assert report.failed and len(report.problems) == 2
     assert "PROBLEM: 2030-1-3.sha256: not a hash list name (YYYY-MM-DD.sha256)" in text
     assert "PROBLEM: notes.sha256: not a hash list name (YYYY-MM-DD.sha256)" in text
+
+
+# --- review findings ---
+
+def test_an_unreadable_list_fails_verify_without_a_traceback(data):
+    """F9: a list that isn't UTF-8, or a folder named like a list, is reported as a
+    problem, and the other lists are still checked."""
+    hashes.write_due_list(data, JAN3)
+    (data / "hashes" / "2030-01-03.sha256").write_bytes(b"\xff\xfe not text\n")
+    (data / "hashes" / "2030-01-04.sha256").mkdir()
+    report, text = check(data)
+    assert report.failed and report.checked == 6 and not report.changed
+    assert "PROBLEM: 2030-01-03.sha256: cannot read:" in text
+    assert "PROBLEM: 2030-01-04.sha256: cannot read:" in text
+    assert "Result: FAILED (0 changed, 0 missing, 2 list problems" in text
+
+
+def test_an_unreadable_list_stops_new_lists_with_a_clear_error(data):
+    """F9: while an earlier list can't be read, no new list is written, as before,
+    but the error names the list instead of being a bare decoding error."""
+    hashes.write_due_list(data, JAN3)
+    (data / "hashes" / "2030-01-02.sha256").chmod(0o644)
+    (data / "hashes" / "2030-01-02.sha256").write_bytes(b"\xff\xfe not text\n")
+    with pytest.raises(ValueError, match="cannot read 2030-01-02.sha256"):
+        hashes.write_due_list(data, JAN4)
+    assert not (data / "hashes" / "2030-01-03.sha256").exists()

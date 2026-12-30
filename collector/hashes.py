@@ -37,6 +37,7 @@ class Lists:
     entries: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     names: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    unreadable: list[str] = field(default_factory=list)
 
 
 def read_lists(lists_dir: Path) -> Lists:
@@ -52,7 +53,12 @@ def read_lists(lists_dir: Path) -> Lists:
             found.problems.append(f"{path.name}: not a hash list name (YYYY-MM-DD.sha256)")
             continue
         found.names.append(path.name)
-        text = path.read_text(encoding="utf-8")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, ValueError) as exc:     # not UTF-8, no permission, a folder
+            found.problems.append(f"{path.name}: cannot read: {exc!r}")
+            found.unreadable.append(path.name)
+            continue
         if text and not text.endswith("\n"):
             found.problems.append(f"{path.name}: last line is cut short")
         for number, line in enumerate(text.splitlines(), 1):
@@ -82,6 +88,11 @@ def write_due_list(data_dir: Path, now: datetime) -> Path | None:
         return None
     snapshots = data_dir / "snapshots"
     earlier = read_lists(lists_dir)
+    if earlier.unreadable:
+        # The files in an unreadable list would be listed again, so no new list is
+        # written until it is put back from the hash repo.
+        raise ValueError(f"cannot read {', '.join(earlier.unreadable)}; no new list is "
+                         "written until it is put back from the hash repo")
     for problem in earlier.problems:
         log.error("hash lists: %s", problem)
     files, _ = storage.data_files(snapshots)
