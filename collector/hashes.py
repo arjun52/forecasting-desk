@@ -140,7 +140,9 @@ def verify(snapshots_dir: Path, lists_dir: Path) -> Report:
         if actual != seen[0][1]:
             report.changed.append((relative, seen[0][1], actual))
     report.undatable = [f for f in files if storage.file_date(f) is None]
-    report.unlisted = [f for f in files if f not in lists.entries]
+    # Undatable files are reported on their own lines, listed or not.
+    report.unlisted = [f for f in files
+                       if f not in lists.entries and f not in report.undatable]
     return report
 
 

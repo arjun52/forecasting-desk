@@ -128,6 +128,9 @@ def test_an_undatable_name_fails_verify_even_when_unlisted(data):
     storage.write_once(data / "snapshots/newkind/x.json", b"odd")
     report, text = check(data)
     assert report.failed and "CANNOT DATE NAME: newkind/x.json" in text
+    # Counted once, as undatable, and not again as merely not listed yet.
+    assert "newkind/x.json" not in report.unlisted
+    assert report.unlisted == ["2030-01-03/20300103T000005Z_full.jsonl.gz"]
 
 
 def test_a_temporary_file_alone_does_not_fail_verify(data):

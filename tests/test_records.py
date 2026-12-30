@@ -292,7 +292,7 @@ def test_the_records_command_lists_what_it_wrote(tmp_path, capsys):
     assert run_main("records", data_dir=tmp_path) == 0
     out = capsys.readouterr().out
     assert "new lifecycle files: 1\n  20300102T120000Z.jsonl.gz" in out
-    assert "new hash lists files: 1" in out
+    assert "new hash lists: 1" in out
     assert run_main("records", data_dir=tmp_path) == 0
     assert "new lifecycle files: 0" in capsys.readouterr().out
 

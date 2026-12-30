@@ -84,9 +84,10 @@ def _records(config: Config) -> int:
         before = records.recent_files(config.data_dir)
         outcome = records.update(config, Clock())
         after = records.recent_files(config.data_dir)
-    for kind in ("hash lists", "lifecycle", "gaps"):
+    for kind, label in (("hash lists", "hash lists"), ("lifecycle", "lifecycle files"),
+                        ("gaps", "gap files")):
         added = sorted(after[kind] - before[kind])
-        print(f"new {kind} files: {len(added)}")
+        print(f"new {label}: {len(added)}")
         for name in added:
             print(f"  {name}")
     if outcome.errors:
