@@ -81,6 +81,9 @@ Lifecycle and gap records work through every snapshot, including those collected
 these steps existed, and carry on from a checkpoint in `state/records.json`. If `state/`
 is deleted they start again from the first snapshot and write nothing twice. They stop
 50 seconds into a tick and continue at the next one. The hash list uses no state.
+`records` is for copies of the data (`--data-dir`): it runs the same steps with no time
+limit and holds the run lock throughout, so on the server's own folder every tick in that
+time would be skipped. There, the timer already runs these steps after each tick.
 
 `verify` recomputes every listed hash and reports changed or missing files, problems in
 the lists and names it can't date. To check a backup against the published lists:
