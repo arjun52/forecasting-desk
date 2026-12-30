@@ -335,6 +335,31 @@ sudo rsync -rt --ignore-existing --chown=collector:collector --chmod=D750,F444 \
   ~/restore/ /var/lib/collector/snapshots/
 ```
 
+Also put back the published hash lists, from your clone of the hash repo (section 9d;
+clone it as shown there if this Mac has none). Without them, the server lists every
+restored file again, and if the hash repo already has a list for that day, the publisher
+refuses from then on. If publishing was never set up (section 8), skip this.
+
+```
+# Mac
+git -C ~/hash-lists pull
+rsync -rt --include '*.sha256' --exclude '*' ~/hash-lists/ collector:restore-hashes/
+# server
+sudo install -d -o collector -g collector -m 750 /var/lib/collector/hashes
+sudo rsync -rt --ignore-existing --chown=collector:collector --chmod=F444 \
+  ~/restore-hashes/ /var/lib/collector/hashes/
+for f in ~/restore-hashes/*.sha256; do sudo cmp -s "$f" "/var/lib/collector/hashes/${f##*/}" || echo "DIFFERS: ${f##*/}"; done
+```
+
+The loop must print nothing. A `DIFFERS` line means the rebuilt server wrote that day's
+list before the restore. Move its copy aside and put the published one in its place,
+replacing `DAY` with the date shown:
+
+```
+sudo mv /var/lib/collector/hashes/DAY.sha256 ~/DAY.sha256.before-restore
+sudo install -o collector -g collector -m 444 ~/restore-hashes/DAY.sha256 /var/lib/collector/hashes/
+```
+
 Then start the timer. `state/` needs no backup, because it is rebuilt.
 
 After restoring files with older names, also delete `/var/lib/collector/state/records.json`

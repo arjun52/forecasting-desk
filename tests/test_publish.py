@@ -248,3 +248,56 @@ def test_a_run_that_fails_after_copying_does_not_stop_publishing(hub):
     done = hub()
     assert done.returncode == 0, done.stderr
     assert hub.on_github() == ["2030-01-01.sha256", "README.md"]
+
+
+def test_a_restored_server_gets_its_lists_back_and_keeps_publishing(hub, tmp_path):
+    """F8: after a rebuild, the restore must bring back the published lists too.
+    Without them, the first tick lists the restored files again under a day the
+    hash repo already has, and the publisher refuses from then on."""
+    from datetime import datetime, timezone
+
+    from stage2_files import row, write_run
+
+    from collector import hashes
+
+    def day(text):
+        return datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+
+    old = tmp_path / "old-server"
+    write_run(old, "2030-01-01T12:00:00+00:00", "full", [row("KXAAA-30JAN01-T1")])
+    hashes.write_due_list(old, day("2030-01-02T00:01:00"))
+    write_run(old, "2030-01-02T12:00:00+00:00", "full", [row("KXAAA-30JAN02-T1")])
+    hashes.write_due_list(old, day("2030-01-03T00:01:00"))
+    for path in (old / "hashes").glob("*.sha256"):
+        shutil.copy2(path, hub.lists / path.name)
+    assert hub().returncode == 0
+    assert hub.on_github() == ["2030-01-01.sha256", "2030-01-02.sha256", "README.md"]
+
+    # The server is lost on Jan 3 and rebuilt the same day from the backup.
+    def rebuilt(name, restore_lists):
+        new = tmp_path / name
+        shutil.copytree(old / "snapshots", new / "snapshots")
+        if restore_lists:      # from a clone of the hash repo, as the README says
+            (new / "hashes").mkdir()
+            git("pull", "--quiet", "origin", "main", cwd=hub.seed)
+            for path in hub.seed.glob("*.sha256"):
+                shutil.copy2(path, new / "hashes" / path.name)
+        written = hashes.write_due_list(new, day("2030-01-03T10:01:00"))
+        clone = tmp_path / f"{name}-clone"
+        git("clone", "--quiet", str(hub.remote), str(clone), cwd=tmp_path)
+        done = subprocess.run([str(SCRIPT), str(new / "hashes"), str(clone)], env=ENV,
+                              capture_output=True, text=True)
+        return written, done
+
+    written, done = rebuilt("snapshots-only", restore_lists=False)
+    assert written is not None and done.returncode == 1
+    assert "2030-01-02.sha256 in the clone differs" in done.stderr
+
+    written, done = rebuilt("with-lists", restore_lists=True)
+    assert written is None and done.returncode == 0, done.stderr
+
+    readme = (REPO / "deploy" / "README.md").read_text()
+    restoring = readme[readme.index("**Restoring.**"):readme.index("## 8.")]
+    assert "/var/lib/collector/hashes/" in restoring
+    assert (restoring.index("/var/lib/collector/hashes/")
+            < restoring.index("Then start the timer"))
