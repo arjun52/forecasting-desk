@@ -1,6 +1,7 @@
 import json
 from datetime import timedelta
 
+import pytest
 from fake_kalshi import FakeClock
 from stage2_files import at, gap_records, row, write_run
 
@@ -194,3 +195,20 @@ def test_saved_checkpoints_are_checked():
     assert not gaps.is_valid({})
     assert not gaps.is_valid(good | {"minutes_through": "soon"})
     assert not gaps.is_valid(good | {"events": {EVENT: {"series": "KXAAA"}}})
+
+
+# --- review findings ---
+
+@pytest.mark.xfail(strict=True, reason="review F2: the fix changes the time budget; needs Arjun")
+def test_no_headers_are_read_when_the_budget_is_already_spent(tmp_path, monkeypatch):
+    """F2: a call with no time left reads no burst or failed headers. Each read is a
+    gzip open, and after state/ is lost there can be thousands before the first
+    budget check."""
+    fulls(tmp_path, "12:00")
+    bursts(tmp_path, "12:01", "12:40")
+    write_run(tmp_path, "12:45", "failed", requested="full")
+    read, real = [], gaps._header
+    monkeypatch.setattr(gaps, "_header", lambda path: read.append(path.name) or real(path))
+    _, done = update(tmp_path, "13:00", out_of_time=lambda: True)
+    assert not done
+    assert read == []
