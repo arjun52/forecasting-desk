@@ -547,7 +547,35 @@ says `inactive`, then remove the lock left by the killed run with
 anything else, such as a changed or deleted list, find out what changed it first.
 
 The publisher also refuses if a list in the clone differs from the collector's copy
-(`REFUSED: ... differs from the collector's copy`). Don't edit files in the clone by hand.
+(`REFUSED: ... differs from the collector's copy`); if the collector's copy is damaged,
+see the next section. Don't edit files in the clone by hand.
+
+### If a hash list is damaged
+
+If a list in `/var/lib/collector/hashes/` can't be read, for example after a disk
+error, the collector writes no new list until it's put back, so the Mac's backup job
+alerts that yesterday's list is missing, and the publisher refuses because the list
+differs from its published copy. The collector's log names the list:
+
+```
+cd /
+sudo grep 'cannot read' /var/lib/collector/logs/collector.log | tail -1
+```
+
+It says `cannot read DAY.sha256; no new list is written until it is put back from the
+hash repo`. Move the damaged list aside and put the published copy back, replacing
+`DAY` with the date shown:
+
+```
+sudo mv /var/lib/collector/hashes/DAY.sha256 ~/DAY.sha256.damaged
+sudo install -o collector -g collector -m 444 /var/lib/hashpub/hash-repo/DAY.sha256 /var/lib/collector/hashes/
+sudo cmp /var/lib/hashpub/hash-repo/DAY.sha256 /var/lib/collector/hashes/DAY.sha256
+```
+
+The next tick writes yesterday's list, which covers every file not listed yet; days
+missed in between get no list of their own. If the damaged list was never published,
+there is no copy to put back: moving it aside is enough, and the next list covers its
+files again.
 
 ## 9. Update to stage 3 (records and hash lists)
 

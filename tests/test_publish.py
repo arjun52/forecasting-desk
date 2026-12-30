@@ -317,3 +317,52 @@ def test_a_run_stopped_as_the_commit_finishes_keeps_the_commit(hub):
     done = hub()
     assert done.returncode == 0, done.stderr
     assert hub.on_github() == ["2030-01-01.sha256", "README.md"]
+
+
+def test_a_damaged_list_is_put_back_from_the_hash_repo(hub, tmp_path):
+    """F9: a damaged list stops new lists and makes the publisher refuse. Putting the
+    published copy back, as deploy/README.md says, fixes both."""
+    from datetime import datetime, timezone
+
+    from stage2_files import row, write_run
+
+    from collector import hashes
+
+    def day(text):
+        return datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+
+    data = tmp_path / "server"
+    lists = data / "hashes"
+
+    def publish():
+        return subprocess.run([str(SCRIPT), str(lists), str(hub.clone)], env=ENV,
+                              capture_output=True, text=True)
+
+    write_run(data, "2030-01-01T12:00:00+00:00", "full", [row("KXAAA-30JAN01-T1")])
+    hashes.write_due_list(data, day("2030-01-02T00:01:00"))
+    assert publish().returncode == 0
+
+    damaged = lists / "2030-01-01.sha256"
+    damaged.chmod(0o644)
+    damaged.write_bytes(b"\xff\xfe not text\n")
+    write_run(data, "2030-01-02T12:00:00+00:00", "full", [row("KXAAA-30JAN02-T1")])
+    with pytest.raises(ValueError, match="cannot read 2030-01-01.sha256"):
+        hashes.write_due_list(data, day("2030-01-03T00:01:00"))
+    refused = publish()
+    assert refused.returncode == 1 and "2030-01-01.sha256 in the clone differs" in refused.stderr
+
+    # The README's steps: move the damaged list aside, put the published copy back.
+    shutil.move(damaged, tmp_path / "2030-01-01.sha256.damaged")
+    shutil.copy2(hub.clone / "2030-01-01.sha256", damaged)
+    damaged.chmod(0o444)
+    written = hashes.write_due_list(data, day("2030-01-03T00:01:00"))
+    assert written and written.read_text().endswith(
+        "  2030-01-02/20300102T120000Z_full.jsonl.gz\n")
+    assert written.read_text().count("\n") == 1
+    done = publish()
+    assert done.returncode == 0, done.stderr
+    assert hub.on_github() == ["2030-01-01.sha256", "2030-01-02.sha256", "README.md"]
+
+    readme = (REPO / "deploy" / "README.md").read_text()
+    section = readme[readme.index("### If a hash list is damaged"):readme.index("## 9.")]
+    assert "/var/lib/hashpub/hash-repo/DAY.sha256 /var/lib/collector/hashes/" in section
