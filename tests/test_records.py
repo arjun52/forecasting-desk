@@ -340,3 +340,22 @@ def test_a_lifecycle_run_that_fails_partway_loses_no_records(config, clock, monk
     found = lifecycle_records(data)
     assert [(r["ticker"], r["old_status"], r["new_status"]) for r in found] == [
         (ticker, "active", "closed")]
+
+
+@pytest.mark.xfail(strict=True, reason="review F3: the fix changes the lock or time budget; needs Arjun")
+def test_the_records_command_stops_before_the_next_tick(tmp_path, monkeypatch):
+    """F3: `records` holds the run lock, so on the live data folder its lifecycle and
+    gap work must run out of time before the next minute's tick starts, as the
+    tick's own record steps do. Here it never runs out of time."""
+    write_run(tmp_path, "12:00", "full", [row("KXAAA-30JAN02-T1")])
+    clock = FakeClock(moment("12:30") + timedelta(seconds=5))
+    monkeypatch.setattr("collector.__main__.Clock", lambda: clock)
+    seen = []
+
+    def long_replay(data_dir, checkpoint, clock_, out_of_time):
+        clock.elapsed += 70       # past 12:31:00, when the next tick starts
+        seen.append(out_of_time())
+        return checkpoint, False
+    monkeypatch.setattr(lifecycle, "update", long_replay)
+    run_main("records", data_dir=tmp_path)
+    assert seen == [True]
