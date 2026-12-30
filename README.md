@@ -18,6 +18,9 @@ python3 -m venv .venv
 .venv/bin/python -m collector snapshot                           # every series
 .venv/bin/python -m collector snapshot --series KXJOBLESSCLAIMS  # one series
 .venv/bin/python -m collector tick                               # only what is due now
+.venv/bin/python -m collector records                            # records due now, no network
+.venv/bin/python -m collector gaps                               # report on the last 7 days
+.venv/bin/python -m collector verify                             # check files against hash lists
 ```
 
 `tick` is meant to run every minute. It takes a full snapshot once per 15-minute
@@ -28,8 +31,14 @@ is retried on the next ticks, up to three per slot. Otherwise it exits without u
 
 To run it on a server, see [deploy/README.md](deploy/README.md).
 
+After collecting, each tick runs three record steps, described below. Each is
+separate: an error in one is logged and tried again at the next tick, and never
+stops the others or the next collection.
+
 Exit codes: 0 complete or nothing due, 1 saved but incomplete, 2 nothing collected, a
-crash, bad config, or (for `snapshot`) another run in progress.
+crash, bad config, or (for `snapshot` and `records`) another run in progress. The record
+steps don't change a tick's exit code. `verify` exits 0 if every listed file matches, 1
+if anything failed, and 2 if a folder doesn't exist.
 
 Each run writes one new file, `snapshots/<UTC date>/<UTC time>_<type>.jsonl.gz`.
 The first line describes the run; each later line is one market. Types:
@@ -42,7 +51,44 @@ The first line describes the run; each later line is one market. Types:
 
 To look inside one: `gzip -dc <file> | head -2`
 
-`snapshots/`, `state/` and `logs/` are gitignored. Raw data is not published.
+## Records
+
+Each tick also writes, when due:
+
+- **A hash list**, `hashes/<UTC date>.sha256`, at the first tick of each UTC day. It
+  holds the SHA-256 of every file under `snapshots/` whose name is dated that day or
+  earlier and that isn't in an earlier list, in `sha256sum -c` format with paths relative
+  to `snapshots/`. A file written later with an earlier date goes into the next list.
+  A file whose name the collector can't date is listed anyway, logged as an error, and
+  fails `verify` until the code knows that name.
+- **Lifecycle records**, `snapshots/lifecycle/<run time>.jsonl.gz`: each change of a
+  market's status or `close_time`, between the last run that saw it before
+  (`last_seen_before`) and the first that saw it after (`first_seen_after`).
+  `observed_close` and `observed_settlement` mark the first run that saw the market
+  closed (or later) and finalized. A market already closed when first seen has
+  `last_seen_before: null`. `recorded_at` in the header says when the record was
+  written, which for older runs is later than the run itself.
+- **Gap records**, `snapshots/gaps/<detected time>_gap.json`: full-snapshot slots and
+  burst minutes with no file. `api_failure` means a run was attempted and failed;
+  `collector_not_running` means no attempt is on disk, whether the server was off, the
+  timer stopped, or a tick was skipped or crashed. Burst minutes are judged with the
+  close times the scheduler had at the time, so minutes it couldn't have known about
+  after a close time moved earlier are not recorded; the lifecycle record of the moved
+  close time shows them. Missing data is never filled in.
+
+Lifecycle and gap records work through every snapshot, including those collected before
+these steps existed, and carry on from a checkpoint in `state/records.json`. If `state/`
+is deleted they start again from the first snapshot and write nothing twice. They stop
+50 seconds into a tick and continue at the next one. The hash list uses no state.
+
+`verify` recomputes every listed hash and reports changed or missing files, problems in
+the lists and names it can't date. To check a backup against the published lists:
+
+```
+.venv/bin/python -m collector verify --snapshots-dir ~/kalshi-snapshot-backup --lists ~/HASH-REPO
+```
+
+`snapshots/`, `state/`, `logs/` and `hashes/` are gitignored. Raw data is not published.
 
 ## Tests
 
