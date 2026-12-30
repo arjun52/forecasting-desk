@@ -2,6 +2,8 @@
 /snapshots/
 /state/
 /logs/
+# Daily hash lists; published from the server to the separate hash repo, never here
+/hashes/
 
 # Python
 .venv/
