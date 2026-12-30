@@ -1,0 +1,35 @@
+[Unit]
+Description=Publish new hash lists to the public hash repo
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Its own user, which holds the deploy key. The collector can't read the key,
+# and this service can only read the collector's data.
+User=hashpub
+Group=hashpub
+SupplementaryGroups=collector
+Environment=HOME=/var/lib/hashpub
+ExecStart=/opt/forecasting-desk/deploy/publish_hashes.sh /var/lib/collector/hashes /var/lib/hashpub/hash-repo
+TimeoutStartSec=120
+MemoryMax=200M
+
+# The only place it can write: its clone and its SSH files.
+StateDirectory=hashpub
+StateDirectoryMode=0700
+UMask=0077
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native

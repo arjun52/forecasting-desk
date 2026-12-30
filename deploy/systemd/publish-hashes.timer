@@ -1,0 +1,12 @@
+[Unit]
+Description=Publish new hash lists every hour
+
+[Timer]
+# Five minutes past each hour. The day's list is written at the first tick
+# after midnight UTC, so it is normally published by 00:05 UTC. A failed push
+# is retried at the next run.
+OnCalendar=*-*-* *:05:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
