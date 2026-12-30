@@ -116,7 +116,10 @@ def update(data_dir, checkpoint: dict, clock: Clock,
            out_of_time: Callable[[], bool] = lambda: False) -> tuple[dict, bool]:
     """Work through runs newer than the checkpoint. Returns (checkpoint, caught up)."""
     through = checkpoint.get("through")
-    markets = checkpoint.get("markets", {})
+    # A copy, so a run that fails partway leaves the caller's checkpoint as it was
+    # and is worked out again in full. Entries are replaced, never changed in
+    # place, so copying the outer dict is enough.
+    markets = dict(checkpoint.get("markets", {}))
     groups: dict[str, list] = {}
     since = storage.parse_stamp(through) if through else None
     for moment, run_type, path in storage.run_files(data_dir, since):

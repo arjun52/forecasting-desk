@@ -312,3 +312,31 @@ def test_the_gaps_report(tick, api, config, clock, monkeypatch):
     assert "2030-01-01.sha256 present" in text
     later = "\n".join(records.report(config, moment("2030-01-03T01:00:00+00:00"), 7))
     assert "2030-01-02.sha256 NOT WRITTEN YET" in later
+
+
+# --- review findings ---
+
+def test_a_lifecycle_run_that_fails_partway_loses_no_records(config, clock, monkeypatch):
+    """F1: a run that fails while writing is worked out again in full at the next tick,
+    even though the gap step saves the checkpoints after it."""
+    ticker = "KXAAA-30JAN02-T1"
+    data = config.data_dir
+    write_run(data, "12:00", "full", [row(ticker)])
+    clock.elapsed = (moment("12:05") - clock.start).total_seconds()
+    assert records.update(config, clock).errors == []
+
+    write_run(data, "12:15", "full", [row(ticker, "closed")])
+    clock.elapsed = (moment("12:20") - clock.start).total_seconds()
+
+    def disk_full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as patch:
+        patch.setattr(lifecycle, "_write", disk_full)
+        assert records.update(config, clock).errors == ["lifecycle"]
+    assert state.read_checkpoints(data)["lifecycle"]["through"] == "20300102T120000Z"
+
+    clock.elapsed = (moment("12:21") - clock.start).total_seconds()
+    assert records.update(config, clock).errors == []
+    found = lifecycle_records(data)
+    assert [(r["ticker"], r["old_status"], r["new_status"]) for r in found] == [
+        (ticker, "active", "closed")]
