@@ -726,3 +726,6 @@ git -C ~/hash-lists pull
 ```
 
 It must end with `Result: OK`. Files from today aren't listed yet; that's expected.
+Run it after the 10 PM ET backup, or the next day: yesterday's list covers files up to
+midnight UTC, and the backups earlier that evening don't have the last of them yet, so
+verify would report those as `MISSING`.
