@@ -60,7 +60,8 @@ Each tick also writes, when due:
   earlier and that isn't in an earlier list, in `sha256sum -c` format with paths relative
   to `snapshots/`. A file written later with an earlier date goes into the next list.
   A file whose name the collector can't date is listed anyway, logged as an error, and
-  fails `verify` until the code knows that name.
+  fails `verify` until the code knows that name. Files named exactly `.DS_Store`
+  (Finder's) are skipped.
 - **Lifecycle records**, `snapshots/lifecycle/<run time>.jsonl.gz`: each change of a
   market's status or `close_time`, between the last run that saw it before
   (`last_seen_before`) and the first that saw it after (`first_seen_after`).

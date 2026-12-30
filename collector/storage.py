@@ -14,6 +14,9 @@ from pathlib import Path
 STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 RUN_TYPES = ("full", "burst", "manual", "failed", "meta")
 TEMPORARY_PREFIX = ".tmp-"
+# Finder's folder settings, in a copy browsed on a Mac. Only this exact name is
+# skipped; any other file whose name can't be dated still fails verify.
+NOT_DATA = {".DS_Store"}
 
 # The only names the collector writes under snapshots/, relative to it.
 _RUN_FILE = re.compile(r"(\d{4}-\d{2}-\d{2})/(\d{8}T\d{6}Z)_([a-z]+)\.jsonl\.gz")
@@ -112,11 +115,12 @@ def data_files(snapshots_dir: Path) -> tuple[list[str], list[str]]:
     """Every file under snapshots_dir, relative to it: (data files, temporary files).
 
     Temporary files belong to a write in progress, or to one that crashed.
+    Files named in NOT_DATA are left out of both.
     """
     found, temporary = [], []
     if snapshots_dir.is_dir():
         for path in snapshots_dir.rglob("*"):
-            if path.is_file():
+            if path.is_file() and path.name not in NOT_DATA:
                 relative = path.relative_to(snapshots_dir).as_posix()
                 (temporary if path.name.startswith(TEMPORARY_PREFIX) else found).append(relative)
     return sorted(found), sorted(temporary)

@@ -274,3 +274,24 @@ def test_an_unreadable_list_stops_new_lists_with_a_clear_error(data):
     with pytest.raises(ValueError, match="cannot read 2030-01-02.sha256"):
         hashes.write_due_list(data, JAN4)
     assert not (data / "hashes" / "2030-01-03.sha256").exists()
+
+
+def test_ds_store_files_are_skipped_but_other_dot_files_still_fail(data):
+    """F6: Finder's .DS_Store files, on a copy browsed on a Mac, are not data: verify
+    and the hash step skip them. Every other file whose name can't be dated, dot-files
+    included, still fails verify."""
+    hashes.write_due_list(data, JAN3)
+    for name in (".DS_Store", "2030-01-02/.DS_Store", "gaps/.DS_Store"):
+        (data / "snapshots" / name).write_bytes(b"\0\0\0\1Bud1")
+    report, text = check(data)
+    assert not report.failed, text
+    assert ".DS_Store" not in text and report.checked == 6
+    assert ".DS_Store" not in "".join(listed(hashes.write_due_list(data, JAN4)))
+
+    for name in ("2030-01-02/.20300102T120000Z_full.jsonl.gz.Ab12Cd",   # rsync's temp name
+                 "2030-01-02/.DS_Store.bak", "lifecycle/.hidden"):
+        (data / "snapshots" / name).write_bytes(b"x")
+    report, text = check(data)
+    assert report.failed
+    assert report.undatable == ["2030-01-02/.20300102T120000Z_full.jsonl.gz.Ab12Cd",
+                                "2030-01-02/.DS_Store.bak", "lifecycle/.hidden"]
