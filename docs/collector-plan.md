@@ -172,7 +172,7 @@ The API's times and what we actually saw are both kept, because `close_time` can
 - Each record holds the ticker, event, series, old and new status, old and new `close_time`, `last_seen_before` and `first_seen_after` (both our UTC clock: the listing time of each row), the API's `close_time` and `settlement_ts`, `result`, and the two snapshot files compared.
 - **Observed close** is the first run that sees the market `closed`, `determined`, `disputed`, `amended` or `finalized` (`observed_close: true`). **Observed settlement** is the first that sees `finalized` (`observed_settlement: true`). The true moment lies between the two `seen` times: about 1 minute apart during bursts, 15 minutes otherwise, longer across a gap. An unknown status is recorded with neither flag.
 - Pauses and reopenings are recorded the same way.
-- A market already closed or settled when first seen has no observed time: `last_seen_before` is `null`, and only the API's times are known.
+- A market already closed or settled when first seen has no observed time: `last_seen_before` is `null`, neither flag is set, and only the API's times are known.
 - A settlement is always recorded, even if the server was off for longer than the 7-day window for finalized markets: the daily `_meta` file lists every market in every status, so the first one after the outage shows it.
 - The step's place in the files is saved in `state/records.json`. If `state/` is lost, the records are worked out again from the first snapshot, and a file that already exists is kept as it is.
 - Pre-stage-3 snapshots are read as they are. The first stage 3 ticks work through them, so closes and settlements from Dec 29 on are recorded.

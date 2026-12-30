@@ -66,7 +66,7 @@ Each tick also writes, when due:
   (`last_seen_before`) and the first that saw it after (`first_seen_after`).
   `observed_close` and `observed_settlement` mark the first run that saw the market
   closed (or later) and finalized. A market already closed when first seen has
-  `last_seen_before: null`. `recorded_at` in the header says when the record was
+  `last_seen_before: null` and neither flag, since no change was seen. `recorded_at` in the header says when the record was
   written, which for older runs is later than the run itself.
 - **Gap records**, `snapshots/gaps/<detected time>_gap.json`: full-snapshot slots and
   burst minutes with no file. `api_failure` means a run was attempted and failed;

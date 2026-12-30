@@ -68,7 +68,9 @@ def _compare(seen: dict, before: dict | None) -> dict | None:
             return None
         changed = ["first_seen"]
         old_status = old_close = last_seen = previous = None
-        was_closed = was_settled = False
+        # Already closed or settled when first seen: no change was seen, so neither
+        # the close nor the settlement was observed.
+        observed_close = observed_settlement = False
     else:
         changed = [name for name, old, new in (("status", before["status"], status),
                                                ("close_time", before["close_time"], close))
@@ -77,7 +79,8 @@ def _compare(seen: dict, before: dict | None) -> dict | None:
             return None
         old_status, old_close = before["status"], before["close_time"]
         last_seen, previous = before["seen_at"], before["file"]
-        was_closed, was_settled = before["closed"], before["settled"]
+        observed_close = status in CLOSED_STATUSES and not before["closed"]
+        observed_settlement = status == "finalized" and not before["settled"]
     return {
         "kind": "lifecycle", "ticker": seen["ticker"], "event_ticker": seen["event_ticker"],
         "series_ticker": seen["series_ticker"], "changed": changed,
@@ -86,8 +89,7 @@ def _compare(seen: dict, before: dict | None) -> dict | None:
         "last_seen_before": last_seen, "first_seen_after": seen["seen_at"],
         "close_time": seen["close_time"], "settlement_ts": seen["settlement_ts"],
         "result": seen["result"],
-        "observed_close": status in CLOSED_STATUSES and not was_closed,
-        "observed_settlement": status == "finalized" and not was_settled,
+        "observed_close": observed_close, "observed_settlement": observed_settlement,
         "previous_file": previous, "source_file": seen["file"],
     }
 

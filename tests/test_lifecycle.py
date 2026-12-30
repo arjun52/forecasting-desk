@@ -110,12 +110,22 @@ def test_a_settlement_during_a_long_outage_is_read_from_metadata(tmp_path):
 def test_a_market_first_seen_already_closed(tmp_path):
     write_run(tmp_path, "12:00", "full", [row(T, "closed"), row("KXAAA-30JAN02-T2"),
                                           row("KXAAA-30JAN02-T3", "finalized", result="no")])
-    update(tmp_path)
+    checkpoint, _ = update(tmp_path)
     found = {r["ticker"]: r for r in records(tmp_path)}
     assert found.keys() == {T, "KXAAA-30JAN02-T3"}      # the active one has no record
     assert found[T]["changed"] == ["first_seen"] and found[T]["last_seen_before"] is None
-    assert found[T]["old_status"] is None and found[T]["observed_close"] is True
-    assert found["KXAAA-30JAN02-T3"]["observed_settlement"] is True
+    assert found[T]["old_status"] is None
+    # F11: nothing was seen to change, so neither the close nor the settlement was
+    # observed; the plan says such a market has no observed time.
+    assert not (found[T]["observed_close"] or found[T]["observed_settlement"])
+    settled = found["KXAAA-30JAN02-T3"]
+    assert not (settled["observed_close"] or settled["observed_settlement"])
+    # A settlement seen later, between two sightings, is observed. Its close wasn't.
+    write_run(tmp_path, "12:15", "full", [row(T, "finalized", result="yes")])
+    update(tmp_path, checkpoint)
+    later, = [r for r in records(tmp_path) if r["first_seen_after"] == "2030-01-02T12:15:02Z"]
+    assert (later["old_status"], later["new_status"]) == ("closed", "finalized")
+    assert later["observed_settlement"] and not later["observed_close"]
 
 
 def test_an_unknown_status_is_recorded_without_flags(tmp_path):
