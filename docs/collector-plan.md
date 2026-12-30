@@ -62,24 +62,26 @@ docs/collector-plan.md    # this plan
 pyproject.toml            # runtime dep: httpx; dev dep: pytest
 config/collector.toml     # series, cadence, burst window, depth, request rate
 collector/
-  __main__.py             # commands: tick, snapshot, gaps, verify
+  __main__.py             # commands: tick, snapshot, records, gaps, verify
   config.py               # load and validate the TOML
   client.py               # GET-only client: allowlist, pacing, retries
   discovery.py            # series -> markets in every status
   snapshot.py             # join markets and books into records
   schedule.py             # pure function: (now, state, config) -> what is due
   state.py                # run lock and saved close times (disposable)
-  storage.py              # write-once files
+  storage.py              # write-once files, file names and their dates
   lifecycle.py            # record observed closes and settlements
   gaps.py                 # find and record missed slots
-  hashes.py               # daily hash lists
+  hashes.py               # daily hash lists and verify
+  records.py              # runs the hash, lifecycle and gap steps after each tick
 deploy/README.md          # VM settings, hardening, install, backup
 deploy/systemd/           # collector and hash-publishing services and timers
-deploy/publish_hashes.sh  # commit and push the hash list (server)
+deploy/publish_hashes.sh  # commit and push new hash lists (server, as hashpub)
 deploy/sync_snapshots.sh  # private backup (run on the Mac)
 deploy/daily_backup.sh    # runs it on a schedule, with alerts (Mac)
 tests/                    # made-up responses in the API's format, no real market data
 snapshots/  state/  logs/ # gitignored, never published
+hashes/                   # gitignored; published only through the hash repo
 README.md
 ```
 
@@ -166,12 +168,14 @@ JSONL is readable without special tools and tolerates new fields. It can be conv
 
 The API's times and what we actually saw are both kept, because `close_time` can move and markets can close early.
 
-- Each full or burst run compares every market's status and `close_time` with its most recent earlier row on disk. Changes go into a new write-once file, `snapshots/lifecycle/<run timestamp>.jsonl.gz`.
-- Each record holds the ticker, old and new status, old and new `close_time`, `last_seen_before` and `first_seen_after` (both our UTC clock), the API's `close_time` and `settlement_ts`, and `result`.
-- **Observed close** is the first run that sees the market `closed` or later. **Observed settlement** is the first that sees `finalized`. The true moment lies between the two `seen` times: about 1 minute apart during bursts, 15 minutes otherwise, longer across a gap.
+- After each tick, the lifecycle step reads the snapshot files written since it last ran, in time order (full, burst and manual rows; `_failed` files have none), and compares every market's status and `close_time` with what it last saw. Changes go into a new write-once file, `snapshots/lifecycle/<run timestamp>.jsonl.gz`, named after the run that saw them. Its header's `recorded_at` is when the file was written, so records worked out later show it.
+- Each record holds the ticker, event, series, old and new status, old and new `close_time`, `last_seen_before` and `first_seen_after` (both our UTC clock: the listing time of each row), the API's `close_time` and `settlement_ts`, `result`, and the two snapshot files compared.
+- **Observed close** is the first run that sees the market `closed`, `determined`, `disputed`, `amended` or `finalized` (`observed_close: true`). **Observed settlement** is the first that sees `finalized` (`observed_settlement: true`). The true moment lies between the two `seen` times: about 1 minute apart during bursts, 15 minutes otherwise, longer across a gap. An unknown status is recorded with neither flag.
 - Pauses and reopenings are recorded the same way.
 - A market already closed or settled when first seen has no observed time: `last_seen_before` is `null`, and only the API's times are known.
-- A settlement is always recorded, even if the server was off for longer than the 7-day window for finalized markets.
+- A settlement is always recorded, even if the server was off for longer than the 7-day window for finalized markets: the daily `_meta` file lists every market in every status, so the first one after the outage shows it.
+- The step's place in the files is saved in `state/records.json`. If `state/` is lost, the records are worked out again from the first snapshot, and a file that already exists is kept as it is.
+- Pre-stage-3 snapshots are read as they are. The first stage 3 ticks work through them, so closes and settlements from Dec 29 on are recorded.
 
 ## Public repo and private data
 
@@ -183,12 +187,14 @@ The repo will be public, so raw Kalshi data stays out of it.
 | Separate hash repo: daily hash lists only | `state/`, `logs/` |
 | Later: forecasts, each with the market price when it was locked | |
 
-- **Hash lists:** on the first tick of each UTC day, the collector writes `<previous day>.sha256` into the server's clone of the hash repo (path set in config). It covers every snapshot, metadata, lifecycle, failure and gap file, one hash per file, not in an earlier list. These lists are write-once too.
-- **Checking:** `python -m collector verify` recomputes the hashes and reports any changed or missing file.
+- **Hash lists:** on the first tick of each UTC day, the collector writes `<previous day>.sha256` to `hashes/` in its data folder, with the same write-once function. It is in `sha256sum -c` format, with paths relative to `snapshots/`. It lists every file under `snapshots/` that is dated that day or earlier and isn't in an earlier list: snapshot, metadata, lifecycle, failure and gap files. A file's date comes from its name, so a list never holds a file from a later day, and a file written late with an earlier date goes into the next list. Hashing runs before the lifecycle and gap steps and needs neither, so a bug or a long catch-up there can't delay it.
+- **Names that can't be dated** (a new file type, an odd name, a day folder that doesn't match the file's date) still go into the next list, and are logged as errors. `verify` fails on them until the code is taught the name.
+- **Checking:** `python -m collector verify [--snapshots-dir DIR] [--lists DIR]` recomputes the hashes. It exits 1 for a changed or missing file, a malformed list line, an absolute or `..` path, a file listed twice with different hashes, or any file whose name can't be dated. Files not listed yet (normally today's) and leftover `.tmp-` files are shown but don't fail it.
 - **Forecasts (built later):** each locked forecast will store the ticker, lock time, market price, snapshot filename and that file's hash, so it doesn't wait for the daily list.
 - **What this proves:** a hash shows a file hasn't changed since the hash was *published*. Local commit dates can be edited, so the evidence starts when the commit is pushed to GitHub. If a push is delayed, so is the proof.
-- **Publishing:** a separate daily service runs `publish_hashes.sh`, which commits and pushes new lists. The collector itself never uses git. The script adds only `.sha256` files, never force-pushes, and refuses to commit if an existing list has changed. A failed push is logged and retried the next day with all unpushed lists.
-- **Deploy key:** made on the server, with write access to the hash repo only. It can't touch the code repo. Commits use a generic author name and email. GitHub's host key is pinned.
+- **Publishing:** a separate hourly service runs `publish_hashes.sh` as its own user, `hashpub`, which can read the lists but not change them. It copies new lists into its clone of the hash repo, then commits and pushes them. The collector itself never uses git and can't read the key. The script adds only `.sha256` files and never force-pushes. It refuses, committing nothing, if an existing list has changed, if the clone has other changes, or if GitHub's `main` has a commit the clone doesn't, such as an edit made on the website (recovery is in `deploy/README.md`). A failed push is logged and retried the next hour with all unpushed lists.
+- **Deploy key:** made on the server by `hashpub`, with write access to the hash repo only. It can't touch the code repo. Commits use a generic author name and email. GitHub's host key is pinned.
+- **Mac check:** the backup job alerts when yesterday's list is missing on the server. It checks only that the file exists.
 - **If the server is compromised,** the key could rewrite the hash repo's history. Turn on GitHub's rule blocking force pushes and deletions for its main branch.
 - **Backup:** a hash can't restore a lost file; see Private backup.
 
@@ -199,7 +205,9 @@ Gaps are written to disk as they are found, not just worked out on request.
 - **Failed run:** if nothing succeeds, the run writes a `_failed` file containing only the header and the errors. It holds no market rows, and the slot still counts as missing.
 - **Missed slots:** each tick compares the slots that should exist since the first snapshot with the files on disk. Any finished slot that is missing and not already recorded goes into a new write-once file, `snapshots/gaps/<detected_at>_gap.json`. It holds the start, end, missed slots, detection time and reason.
 - **Reasons:** `collector_not_running` (no attempt was made) or `api_failure` (attempts were made and failed). The collector can't tell a reboot from a stopped timer, so it doesn't guess.
-- **Missed burst minutes** are recorded the same way, using the close times in the last full snapshot.
+- **Missed burst minutes** are recorded the same way. The close times used for each minute are the ones the scheduler had then, worked out from the full snapshots before that minute with the scheduler's own rule. A minute counts as covered by a burst file listing the event, or by a full pass in that minute.
+- **A close time that moves earlier** is learned only from the next successful full pass, up to about 15 minutes later (longer if listings fail). Burst minutes before that aren't run and aren't recorded as gaps either, since the scheduler didn't expect them. The lifecycle record of the moved `close_time` shows when it changed, which tells how much of the window was missed.
+- A gap file is named after its detection time. Before writing, the step drops any slot or minute already in an earlier gap file, so working it out again adds no duplicate. Only finished slots and minutes are checked.
 - **Partial runs** list each missing series and ticker in their header. `python -m collector gaps` reports these alongside the gap files.
 
 Missing data is never filled in, interpolated or carried forward. While the server is down nothing can be written, so the gap is recorded on the first tick after it returns.
@@ -253,7 +261,7 @@ Offline by default, using `httpx.MockTransport`, made-up responses in the API's 
 - **Request rate:** the configured rate and backoff are used, retries are paced too, invalid values are rejected, and each 429 appears in the log and run header even after a successful retry.
 - **Lifecycle:** normal close, early close, moved `close_time`, pause and reopen, settlement during a long gap, and a market first seen already closed; running again adds no duplicate.
 - **Status:** paused, unopened, closed and disputed markets all get rows and book requests; a market going active, paused, active stays in every snapshot; a paused market still gets bursts; finalized markets stop after 7 days.
-- **Hashes:** lists match the files, `verify` catches a changed or deleted file, and a list is never overwritten. Publishing is tested against a local throwaway git repo: normal push, failed push then retry, and refusal when an old list was changed.
+- **Hashes:** lists match the files, `verify` catches a changed or deleted file and a name that can't be dated, a list is never overwritten, and hashing still runs when the lifecycle step fails. Publishing is tested against a local throwaway git repo: normal push, failed push then retry, and refusal when an old list was changed.
 - **Backup script:** tested on local folders: new files only, nothing deleted or overwritten, size limit enforced.
 - **Disk usage:** present in every run header.
 - **Privacy:** `git check-ignore` confirms `snapshots/`, `state/` and `logs/` are ignored.
@@ -294,6 +302,7 @@ Forecasting, paper trades, WebSockets (they need a key), and scoring forecasts a
 4. If running by Thursday 2026-12-31, jobless claims close at 13:29 UTC: expect one-minute snapshots from 12:59 to 13:34. Otherwise use the next release.
 
 **Stage 3 (server)**
+0. Before turning it on, run `records` on a copy of the server's snapshots and inspect the output (`deploy/README.md`, section 9a).
 1. Stop the timer for over 30 minutes and confirm a `collector_not_running` record appears.
 2. Observed closes and settlements appear, including ones from before stage 3.
 3. After UTC midnight the hash list is in the public repo, and `verify` passes on the server and on the Mac's backup.
