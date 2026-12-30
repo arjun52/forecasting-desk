@@ -231,3 +231,20 @@ def test_the_units_run_as_the_publisher_user():
                  "publish_hashes.sh /var/lib/collector/hashes /var/lib/hashpub/hash-repo"):
         assert f"\n{line}\n" in service, line
     assert "\nOnCalendar=*-*-* *:05:00\n" in timer and "\nPersistent=true\n" in timer
+
+
+# --- review findings ---
+
+@pytest.mark.xfail(strict=True, reason="review F7: the fix changes publish_hashes.sh; needs Arjun")
+def test_a_run_that_fails_after_copying_does_not_stop_publishing(hub):
+    """F7: if a run fails after copying a list in (here the commit fails, as it would
+    on a full disk), the clone is left as it was and the next run publishes."""
+    hub.add_list("2030-01-01")
+    hook = hub.clone / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    assert hub().returncode != 0
+    hook.unlink()
+    done = hub()
+    assert done.returncode == 0, done.stderr
+    assert hub.on_github() == ["2030-01-01.sha256", "README.md"]
