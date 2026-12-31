@@ -36,29 +36,56 @@ def _header(path) -> dict | None:
 
 
 class _Attempts:
-    """Which slots and minutes have files, and which only have failures."""
+    """Which slots and minutes have files, and which only have failures.
+
+    Full files are known from their names. Burst and failed headers are read
+    only when a slot or minute is checked, once each, so the reading happens
+    inside the budgeted minute loop rather than all at once.
+    """
 
     def __init__(self, runs, interval: int):
         self.full_slots, self.full_minutes = set(), set()
-        self.failed_slots, self.failed_minutes = set(), set()
-        self.burst_events = defaultdict(set)
-        self.failed_burst_events = defaultdict(set)
+        self._paths = defaultdict(lambda: defaultdict(list))   # type -> minute -> paths
+        self._failed_minutes_in_slot = defaultdict(list)
+        self._burst_read, self._failed_read = {}, {}
         for moment, run_type, path in runs:
             minute = slot_start(moment, 1)
             if run_type == "full":
                 self.full_slots.add(slot_start(moment, interval))
                 self.full_minutes.add(minute)
-            elif run_type == "burst":
-                header = _header(path)
-                if header:
-                    self.burst_events[minute] |= set(header.get("events") or {})
-            elif run_type == "failed":
+            elif run_type in ("burst", "failed"):
+                if run_type == "failed" and not self._paths["failed"][minute]:
+                    self._failed_minutes_in_slot[slot_start(moment, interval)].append(minute)
+                self._paths[run_type][minute].append(path)
+
+    def burst_events(self, minute) -> set:
+        """Events a burst file in this minute saved."""
+        if minute not in self._burst_read:
+            found = set()
+            for path in self._paths["burst"].get(minute, ()):
+                found |= set((_header(path) or {}).get("events") or {})
+            self._burst_read[minute] = found
+        return self._burst_read[minute]
+
+    def _failed(self, minute) -> tuple[bool, set]:
+        """(a full run failed, events a failed burst asked for) in this minute."""
+        if minute not in self._failed_read:
+            full, events = False, set()
+            for path in self._paths["failed"].get(minute, ()):
                 header = _header(path) or {}
                 if header.get("requested_type") == "full":
-                    self.failed_slots.add(slot_start(moment, interval))
-                    self.failed_minutes.add(minute)
+                    full = True
                 elif header.get("requested_type") == "burst":
-                    self.failed_burst_events[minute] |= set(header.get("events") or {})
+                    events |= set(header.get("events") or {})
+            self._failed_read[minute] = (full, events)
+        return self._failed_read[minute]
+
+    def full_failed_in_slot(self, slot) -> bool:
+        return any(self._failed(minute)[0] for minute in self._failed_minutes_in_slot[slot])
+
+    def failed_at(self, minute, event) -> bool:
+        full, events = self._failed(minute)
+        return full or event in events
 
 
 def is_valid(checkpoint) -> bool:
@@ -83,6 +110,8 @@ def _windows(events: dict) -> list[tuple]:
 def update(data_dir, checkpoint: dict, clock: Clock, interval: int, before: int, after: int,
            out_of_time: Callable[[], bool] = lambda: False) -> tuple[dict, bool]:
     """Check finished slots and minutes since the checkpoint. Returns (checkpoint, caught up)."""
+    if out_of_time():
+        return checkpoint, False
     now = clock.now()
     if not is_valid(checkpoint):
         fulls = [moment for moment, run_type, _ in storage.run_files(data_dir)
@@ -102,7 +131,8 @@ def update(data_dir, checkpoint: dict, clock: Clock, interval: int, before: int,
     slot, last_slot = slots_from, slot_start(now, interval)
     while slot < last_slot:
         if slot not in attempts.full_slots:
-            reason = "api_failure" if slot in attempts.failed_slots else "collector_not_running"
+            reason = ("api_failure" if attempts.full_failed_in_slot(slot)
+                      else "collector_not_running")
             missed.append(("full", None, None, slot, reason))
         slot += timedelta(minutes=interval)
     slots_through = max(slots_from, last_slot)
@@ -135,12 +165,11 @@ def update(data_dir, checkpoint: dict, clock: Clock, interval: int, before: int,
         expected = {(event, series) for event, series, close in windows
                     if in_burst(minute, close, before, after)}
         for event, series in sorted(expected):
-            if minute in attempts.full_minutes or event in attempts.burst_events[minute]:
+            if minute in attempts.full_minutes or event in attempts.burst_events(minute):
                 continue
-            failed = (minute in attempts.failed_minutes
-                      or event in attempts.failed_burst_events[minute])
             missed.append(("burst", event, series, minute,
-                           "api_failure" if failed else "collector_not_running"))
+                           "api_failure" if attempts.failed_at(minute, event)
+                           else "collector_not_running"))
         minute += MINUTE
 
     _record(data_dir, missed, interval, clock)

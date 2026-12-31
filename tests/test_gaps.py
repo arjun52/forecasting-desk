@@ -1,7 +1,6 @@
 import json
 from datetime import timedelta
 
-import pytest
 from fake_kalshi import FakeClock
 from stage2_files import at, gap_records, row, write_run
 
@@ -199,7 +198,6 @@ def test_saved_checkpoints_are_checked():
 
 # --- review findings ---
 
-@pytest.mark.xfail(strict=True, reason="review F2: the fix changes the time budget; needs Arjun")
 def test_no_headers_are_read_when_the_budget_is_already_spent(tmp_path, monkeypatch):
     """F2: a call with no time left reads no burst or failed headers. Each read is a
     gzip open, and after state/ is lost there can be thousands before the first
@@ -212,3 +210,18 @@ def test_no_headers_are_read_when_the_budget_is_already_spent(tmp_path, monkeypa
     _, done = update(tmp_path, "13:00", out_of_time=lambda: True)
     assert not done
     assert read == []
+
+
+def test_headers_are_read_only_for_minutes_that_need_them(tmp_path, monkeypatch):
+    """F2: with time to spare, a burst header is read only for a window minute with no
+    full pass, a failed header only for a slot with no full file, and each just once."""
+    window_day(tmp_path)
+    write_run(tmp_path, "13:15", "failed", requested="full")   # its slot has a full file
+    read, real = [], gaps._header
+    monkeypatch.setattr(gaps, "_header", lambda path: read.append(path.name) or real(path))
+    _, done = update(tmp_path, "13:40")
+    assert done
+    assert summary(tmp_path) == [("burst", "13:11", "13:15", 4, "collector_not_running"),
+                                 ("burst", "13:16", "13:20", 4, "collector_not_running")]
+    assert len(read) == len(set(read)) == 25      # the 25 burst files, in the window
+    assert all(name.endswith("_burst.jsonl.gz") for name in read)
