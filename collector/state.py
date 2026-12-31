@@ -1,7 +1,8 @@
-"""The run lock, and a disposable summary of when each event closes.
+"""The run lock, a disposable summary of when each event closes, and the
+checkpoints of the lifecycle and gap records.
 
 state/ is not part of the dataset. If it is deleted, the next tick rebuilds it
-from the newest full snapshot.
+from the snapshots. This is the only module that writes under state/.
 """
 
 import fcntl
@@ -74,7 +75,7 @@ def load_events(data_dir: Path) -> tuple[Event, ...]:
     newest = next(storage.newest_first(data_dir, "full"), None)
     if newest is not None and saved["source"] != newest.name:
         try:
-            saved = _refresh(saved["events"], newest)
+            saved = refresh_events(saved["events"], newest)
         except READ_ERRORS as exc:
             log.warning("cannot read %s, keeping earlier close times: %r", newest, exc)
         else:
@@ -100,7 +101,8 @@ def _read_state(path: Path) -> dict:
         return empty
 
 
-def _refresh(earlier: dict, snapshot: Path) -> dict:
+def refresh_events(earlier: dict, snapshot: Path) -> dict:
+    """Close times by event from a full snapshot, as the scheduler uses them."""
     records = storage.read_records(snapshot)
     series_ok = {name: info["ok"] for name, info in next(records)["series"].items()}
     # If a series failed to list, what we knew about it before still stands.
@@ -119,3 +121,30 @@ def _write_state(path: Path, state: dict) -> None:
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(state), encoding="utf-8")
     os.replace(temporary, path)
+
+
+def _checkpoint_path(data_dir: Path) -> Path:
+    return data_dir / "state" / "records.json"
+
+
+def read_checkpoints(data_dir: Path) -> dict:
+    """Where the lifecycle and gap records got to. Empty if lost or unreadable,
+    which makes them start again from the first snapshot."""
+    path = _checkpoint_path(data_dir)
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            raise ValueError("not an object")
+        return saved
+    except FileNotFoundError:
+        return {}
+    except READ_ERRORS as exc:
+        log.warning("starting the records again from the first snapshot; cannot read %s: %r",
+                    path, exc)
+        return {}
+
+
+def save_checkpoints(data_dir: Path, checkpoints: dict) -> None:
+    path = _checkpoint_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_state(path, checkpoints)

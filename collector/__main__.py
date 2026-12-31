@@ -1,4 +1,4 @@
-"""Command line: python -m collector snapshot | tick"""
+"""Command line: python -m collector snapshot | tick | records | gaps | verify"""
 
 import argparse
 import logging
@@ -8,6 +8,7 @@ from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from . import hashes, records
 from .clock import Clock
 from .config import Config, ConfigError, load_config
 from .schedule import Event, decide
@@ -48,18 +49,71 @@ def _snapshot(config: Config, only: list[str] | None) -> int:
 
 
 def _tick(config: Config, clock: Clock) -> int:
-    """Do whatever is due this minute. Meant to be started once a minute."""
+    """Do whatever is due this minute, then the record steps.
+
+    Meant to be started once a minute. The record steps run after the
+    snapshot is written, even if collecting crashed, and their own errors
+    never change the exit code.
+    """
     with run_lock(config.data_dir) as locked:
         if not locked:
             log.warning("skipping this tick: another run is in progress")
             return 0
-        now = clock.now()
-        due = decide(now, slot_done(config.data_dir, now, config.full_interval_minutes),
-                     load_events(config.data_dir),
-                     config.burst_before_minutes, config.burst_after_minutes)
-        if due.kind == "nothing":
-            return 0
-        return _collect(config, clock, burst=due.events)
+        started = clock.monotonic()
+        try:
+            now = clock.now()
+            due = decide(now, slot_done(config.data_dir, now, config.full_interval_minutes),
+                         load_events(config.data_dir),
+                         config.burst_before_minutes, config.burst_after_minutes)
+            if due.kind == "nothing":
+                return 0
+            return _collect(config, clock, burst=due.events)
+        finally:
+            try:
+                records.update(config, clock, started)
+            except Exception:
+                log.exception("the record steps crashed; they will run again next tick")
+
+
+def _records(config: Config) -> int:
+    """Write whatever hash, lifecycle and gap records are due. No network."""
+    with run_lock(config.data_dir) as locked:
+        if not locked:
+            print("another run is in progress; try again in a minute", file=sys.stderr)
+            return 2
+        before = records.recent_files(config.data_dir)
+        outcome = records.update(config, Clock())
+        after = records.recent_files(config.data_dir)
+    for kind, label in (("hash lists", "hash lists"), ("lifecycle", "lifecycle files"),
+                        ("gaps", "gap files")):
+        added = sorted(after[kind] - before[kind])
+        print(f"new {label}: {len(added)}")
+        for name in added:
+            print(f"  {name}")
+    if outcome.errors:
+        print(f"failed steps: {', '.join(outcome.errors)} (see the log)", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _report(config: Config, days: int) -> int:
+    for line in records.report(config, Clock().now(), days):
+        print(line)
+    return 0
+
+
+def _verify(config: Config, snapshots_dir: Path | None, lists_dir: Path | None) -> int:
+    snapshots_dir = snapshots_dir or config.data_dir / "snapshots"
+    lists_dir = lists_dir or config.data_dir / "hashes"
+    for name, folder in (("snapshot", snapshots_dir), ("hash list", lists_dir)):
+        if not folder.is_dir():
+            print(f"no such {name} folder: {folder}", file=sys.stderr)
+            return 2
+    report = hashes.verify(snapshots_dir, lists_dir)
+    print(f"Checking {snapshots_dir} against {lists_dir}")
+    for line in hashes.describe(report):
+        print(line)
+    return 1 if report.failed else 0
 
 
 def _collect(config: Config, clock: Clock, only: tuple[str, ...] | None = None,
@@ -92,15 +146,36 @@ def main(argv: list[str] | None = None) -> int:
     snap.add_argument("--series", action="append", metavar="TICKER",
                       help="only this series (repeatable); saved as a manual run")
     commands.add_parser("tick", help="collect if anything is due; run this every minute")
+    commands.add_parser("records", help="write any hash, lifecycle and gap records that are "
+                                        "due, without collecting")
+    gaps = commands.add_parser("gaps", help="report gaps, partial and failed runs and rate "
+                                            "limits (reads only)")
+    gaps.add_argument("--days", type=int, default=7, help="how far back; default 7")
+    check = commands.add_parser("verify", help="check files against the hash lists "
+                                               "(reads only)")
+    check.add_argument("--snapshots-dir", type=Path,
+                       help="default: snapshots/ in the data folder, such as a backup copy")
+    check.add_argument("--lists", type=Path,
+                       help="folder of .sha256 lists; default: hashes/ in the data folder, "
+                            "or a clone of the hash repo")
     args = parser.parse_args(argv)
 
     try:
         config = load_config(args.config)
         if args.data_dir:
             config = replace(config, data_dir=args.data_dir.resolve())
+        if args.command in ("gaps", "verify"):
+            # Read only: no log file, no folders created.
+            logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+            if args.command == "gaps":
+                return _report(config, args.days)
+            return _verify(config, args.snapshots_dir and args.snapshots_dir.expanduser(),
+                           args.lists and args.lists.expanduser())
         _set_up_logging(config)
         if args.command == "tick":
             return _tick(config, Clock())
+        if args.command == "records":
+            return _records(config)
         return _snapshot(config, args.series)
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)

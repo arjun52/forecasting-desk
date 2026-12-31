@@ -213,7 +213,8 @@ sudo tail /var/lib/collector/logs/collector.log
 ```
 
 To update, stop the timer, run `sudo git -C /opt/forecasting-desk pull`, repeat the
-install commands from `sudo .venv/bin/pip` on, and start the timer again.
+install commands from `sudo .venv/bin/pip` on, and start the timer again. For the
+stage 3 update (records and hash lists), follow section 9 instead.
 
 ## 7. Daily backup
 
@@ -334,4 +335,397 @@ sudo rsync -rt --ignore-existing --chown=collector:collector --chmod=D750,F444 \
   ~/restore/ /var/lib/collector/snapshots/
 ```
 
+Also put back the published hash lists, from your clone of the hash repo (section 9d;
+clone it as shown there if this Mac has none). Without them, the server lists every
+restored file again, and if the hash repo already has a list for that day, the publisher
+refuses from then on. If publishing was never set up (section 8), skip this.
+
+```
+# Mac
+git -C ~/hash-lists pull
+rsync -rt --include '*.sha256' --exclude '*' ~/hash-lists/ collector:restore-hashes/
+# server
+sudo install -d -o collector -g collector -m 750 /var/lib/collector/hashes
+sudo rsync -rt --ignore-existing --chown=collector:collector --chmod=F444 \
+  ~/restore-hashes/ /var/lib/collector/hashes/
+for f in ~/restore-hashes/*.sha256; do sudo cmp -s "$f" "/var/lib/collector/hashes/${f##*/}" || echo "DIFFERS: ${f##*/}"; done
+```
+
+The loop must print nothing. A `DIFFERS` line means the rebuilt server wrote that day's
+list before the restore. Move its copy aside and put the published one in its place,
+replacing `DAY` with the date shown:
+
+```
+sudo mv /var/lib/collector/hashes/DAY.sha256 ~/DAY.sha256.before-restore
+sudo install -o collector -g collector -m 444 ~/restore-hashes/DAY.sha256 /var/lib/collector/hashes/
+```
+
 Then start the timer. `state/` needs no backup, because it is rebuilt.
+
+After restoring files with older names, also delete `/var/lib/collector/state/records.json`
+before starting the timer. The lifecycle and gap steps then check every snapshot again,
+including the restored ones. Nothing is written twice.
+
+## 8. Publish the hash lists
+
+From stage 3 on, the first tick of each UTC day writes yesterday's list to
+`/var/lib/collector/hashes/YYYY-MM-DD.sha256`. A separate user, `hashpub`, copies new
+lists into a clone of a public GitHub repo and pushes them every hour. That user holds
+the only key that can push, and the collector can't read it. The key can push to the
+hash repo only, never to this code repo.
+
+Lists build up safely in `/var/lib/collector/hashes/` until this section is done, so it
+can come before or after section 9.
+
+### 8a. Create the hash repo (GitHub)
+
+Create a **public** repository, for example `forecasting-desk-hashes`, with "Add a
+README file" ticked. Suggested README text:
+
+```
+# Hash lists for forecasting-desk
+
+One file per UTC day, YYYY-MM-DD.sha256, pushed by the collector's server. Each line
+is the SHA-256 hash of one privately kept data file and its path, in the format of
+sha256sum -c. The data itself is not published.
+
+A hash here shows that the file existed, unchanged, when GitHub received the push
+that added it. Commit dates can be set by anyone, so the push time is what counts.
+Lists are only ever added. Force pushes and deletion of main are blocked.
+```
+
+Then, in the repo's **Settings > Rules > Rulesets > New ruleset > New branch ruleset**:
+name it `protect main`, set Enforcement status to **Active**, add the target **Include
+default branch**, and tick **Restrict deletions** and **Block force pushes**. Leave the
+bypass list empty and create it.
+
+Make any edits on GitHub now, before 8b. Any commit made on GitHub later stops the
+publisher until you follow "If the publisher refuses" below.
+
+### 8b. Publisher user and deploy key (server)
+
+In these commands, replace `HASH-REPO` with the repo's name. Start in `/`, because
+`hashpub` can't read your home folder:
+
+```
+cd /
+sudo useradd --system --home-dir /var/lib/hashpub --create-home --shell /usr/sbin/nologin hashpub
+sudo chmod 700 /var/lib/hashpub
+sudo -u hashpub mkdir -m 700 /var/lib/hashpub/.ssh
+sudo -u hashpub ssh-keygen -t ed25519 -N '' -C hash-publisher -f /var/lib/hashpub/.ssh/hash_deploy_key
+sudo cat /var/lib/hashpub/.ssh/hash_deploy_key.pub
+```
+
+On GitHub, in the **hash repo** (not this one): **Settings > Deploy keys > Add deploy
+key**, title `collector server`, paste the line printed above, tick **Allow write
+access**, and add it.
+
+Pin GitHub's host key, then compare its fingerprint with the **ED25519** line on
+GitHub's page "GitHub's SSH key fingerprints". Stop if they differ:
+
+```
+ssh-keyscan -t ed25519 github.com 2>/dev/null | sudo -u hashpub tee /var/lib/hashpub/.ssh/known_hosts_github
+sudo -u hashpub ssh-keygen -lf /var/lib/hashpub/.ssh/known_hosts_github
+```
+
+Check that the key reaches the hash repo, and only it:
+
+```
+SSH_CMD='ssh -i /var/lib/hashpub/.ssh/hash_deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/var/lib/hashpub/.ssh/known_hosts_github'
+sudo -u hashpub -H $SSH_CMD -T git@github.com
+```
+
+Expect `Hi arjun52/HASH-REPO! You've successfully authenticated, but GitHub does not
+provide shell access.` It exits with status 1, which is normal. The repo named must be
+the hash repo.
+
+Clone it, and save the SSH command in the clone, so the service and any `git` command
+you run as `hashpub` use the key and the pinned host key:
+
+```
+sudo -u hashpub -H git -c core.sshCommand="$SSH_CMD" clone git@github.com:arjun52/HASH-REPO.git /var/lib/hashpub/hash-repo
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo config core.sshCommand "$SSH_CMD"
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo status
+```
+
+The last command must say `On branch main` and `nothing to commit, working tree clean`.
+
+### 8c. Turn on publishing (server, after 8b and section 9)
+
+```
+sudo cp /opt/forecasting-desk/deploy/systemd/publish-hashes.service /opt/forecasting-desk/deploy/systemd/publish-hashes.timer /etc/systemd/system/
+sudo systemd-analyze verify /etc/systemd/system/publish-hashes.service /etc/systemd/system/publish-hashes.timer
+sudo systemctl daemon-reload
+sudo systemctl start publish-hashes.service
+sudo journalctl -u publish-hashes.service -n 20 --no-pager
+```
+
+Expect `Committed N new list(s): ...` and `Pushed ... to GitHub.` On GitHub, the lists
+must be there, with `hash-publisher` as the author. Then:
+
+```
+sudo systemctl enable --now publish-hashes.timer
+systemctl list-timers publish-hashes.timer
+```
+
+On the Mac, check the ruleset. The output must include `deletion` and `non_fast_forward`:
+
+```
+gh api repos/arjun52/HASH-REPO/rules/branches/main
+```
+
+### If the publisher refuses
+
+The publisher pushes only when GitHub's `main` contains nothing the clone doesn't. Any
+commit made on GitHub, such as a README edit on the website or a merged pull request,
+breaks that. So does rewritten history. The publisher then refuses every hour, and the
+journal says `REFUSED: GitHub's main has commits this clone doesn't`. Nothing is lost:
+lists keep building up in `/var/lib/collector/hashes/`. Only the proof is delayed.
+
+First see what changed on GitHub:
+
+```
+cd /
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo fetch origin
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo log --stat HEAD..origin/main
+```
+
+**If no `.sha256` file was changed or deleted**, reset the clone to GitHub's version.
+This drops only unpushed commits, and the publisher copies those lists again from the
+collector's folder:
+
+```
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo reset --hard origin/main
+sudo systemctl start publish-hashes.service
+sudo journalctl -u publish-hashes.service -n 5 --no-pager
+```
+
+**If a list was changed or deleted**, reset, then revert that commit. The revert puts
+the original back in a new commit, and the history keeps both the edit and its revert.
+Replace `COMMIT` with the commit shown by `git log` above:
+
+```
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo reset --hard origin/main
+sudo -u hashpub -H git -c user.name=hash-publisher -c user.email=hash-publisher@example.invalid -C /var/lib/hashpub/hash-repo revert --no-edit COMMIT
+sudo bash -c 'for f in /var/lib/hashpub/hash-repo/*.sha256; do cmp "$f" "/var/lib/collector/hashes/${f##*/}" || echo "DIFFERS: $f"; done'
+sudo systemctl start publish-hashes.service
+sudo journalctl -u publish-hashes.service -n 5 --no-pager
+```
+
+The `cmp` loop must print nothing before you start the service.
+
+**If it says the clone has uncommitted changes or untracked files**, a run was most
+likely killed outright (systemd's last resort after a timeout) between copying a list
+in and committing it. A run that fails, or is stopped the normal way, takes the copied
+lists out again by itself. Look first:
+
+```
+cd /
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo status --short
+```
+
+Go on only if every line is a `.sha256` file marked `A` or `??`. Unstage them and see
+what would be removed:
+
+```
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo reset --quiet
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo clean -n -- '*.sha256'
+```
+
+If every file listed is also in `/var/lib/collector/hashes/`, remove them and run the
+publisher, which copies them in again:
+
+```
+sudo -u hashpub -H git -C /var/lib/hashpub/hash-repo clean -f -- '*.sha256'
+sudo systemctl start publish-hashes.service
+sudo journalctl -u publish-hashes.service -n 5 --no-pager
+```
+
+If git says `index.lock` exists, check that `systemctl is-active publish-hashes.service`
+says `inactive`, then remove the lock left by the killed run with
+`sudo -u hashpub rm /var/lib/hashpub/hash-repo/.git/index.lock`. If `status` shows
+anything else, such as a changed or deleted list, find out what changed it first.
+
+The publisher also refuses if a list in the clone differs from the collector's copy
+(`REFUSED: ... differs from the collector's copy`); if the collector's copy is damaged,
+see the next section. Don't edit files in the clone by hand.
+
+### If a hash list is damaged
+
+If a list in `/var/lib/collector/hashes/` can't be read, for example after a disk
+error, the collector writes no new list until it's put back, so the Mac's backup job
+alerts that yesterday's list is missing, and the publisher refuses because the list
+differs from its published copy. The collector's log names the list:
+
+```
+cd /
+sudo grep 'cannot read' /var/lib/collector/logs/collector.log | tail -1
+```
+
+It says `cannot read DAY.sha256; no new list is written until it is put back from the
+hash repo`. Move the damaged list aside and put the published copy back, replacing
+`DAY` with the date shown:
+
+```
+sudo mv /var/lib/collector/hashes/DAY.sha256 ~/DAY.sha256.damaged
+sudo install -o collector -g collector -m 444 /var/lib/hashpub/hash-repo/DAY.sha256 /var/lib/collector/hashes/
+sudo cmp /var/lib/hashpub/hash-repo/DAY.sha256 /var/lib/collector/hashes/DAY.sha256
+```
+
+The next tick writes yesterday's list, which covers every file not listed yet; days
+missed in between get no list of their own. If the damaged list was never published,
+there is no copy to put back: moving it aside is enough, and the next list covers its
+files again.
+
+## 9. Update to stage 3 (records and hash lists)
+
+Do this only after the Thursday 13:34 UTC end of the jobless-claims burst window, and
+once that burst and the next backup have been checked.
+
+### 9a. Check on a copy first (server)
+
+The timer keeps running the installed version meanwhile. Lifecycle and gap records
+are permanent once written, so look at what the new code writes from a copy of the
+data first. Do this away from any market close:
+
+```
+git clone https://github.com/arjun52/forecasting-desk.git ~/stage3
+cd ~/stage3
+python3 -m venv .venv
+.venv/bin/pip install -q -e '.[dev]'
+.venv/bin/python -m pytest -q
+mkdir -p ~/s3check/snapshots
+rsync -rt --exclude '.tmp-*' /var/lib/collector/snapshots/ ~/s3check/snapshots/
+nice -n 19 .venv/bin/python -m collector --data-dir ~/s3check records
+.venv/bin/python -m collector --data-dir ~/s3check gaps --days 30
+.venv/bin/python -m collector --data-dir ~/s3check verify
+```
+
+Every lifecycle record, one per line:
+
+```
+.venv/bin/python -c 'import sys, pathlib; from collector import storage, lifecycle
+for p in sorted(pathlib.Path(sys.argv[1]).glob("*.gz")):
+    for r in list(storage.read_records(p))[1:]: print(lifecycle.describe(r))' ~/s3check/snapshots/lifecycle
+wc -l ~/s3check/hashes/*.sha256
+```
+
+What to expect:
+
+- `records` lists the new lifecycle, gap and hash list files.
+- The lifecycle records include closes and settlements from before stage 3. The Dec 31
+  jobless claims close is bracketed by one-minute bursts.
+- `gaps` shows every real gap since Dec 29. If you ran `records` more than 15 minutes
+  after copying, it also shows one `collector_not_running` gap from where the copy ends.
+  That gap exists only in the copy.
+- The list covers every file up to yesterday, and `verify` ends with `Result: OK`.
+
+When you're satisfied, delete the copy:
+
+```
+cd ~ && rm -rf ~/s3check ~/stage3
+```
+
+### 9b. Update the server
+
+First check that no market closes in the next 45 minutes:
+
+```
+python3 -c '
+import json, datetime as d
+now = d.datetime.now(d.timezone.utc)
+s = json.load(open("/var/lib/collector/state/open_events.json"))
+soon = sorted((t, e) for e, i in s["events"].items() for t in i["close_times"]
+              if now - d.timedelta(minutes=10) <= d.datetime.fromisoformat(t.replace("Z", "+00:00")) <= now + d.timedelta(minutes=45))
+print(soon or "no closes in the next 45 minutes")'
+```
+
+Save the installed commit, for rollback, and the checksum of every snapshot:
+
+```
+git -C /opt/forecasting-desk rev-parse HEAD | tee ~/stage2-commit
+find /var/lib/collector/snapshots -type f -name '*.gz' -exec sha256sum {} + > ~/before.sha256
+wc -l ~/before.sha256
+```
+
+Right after a :00, :15, :30 or :45 full pass, once `systemctl is-active collector.service`
+says `inactive`, stop the timer and update:
+
+```
+sudo systemctl stop collector.timer
+sudo git -C /opt/forecasting-desk pull
+cd /opt/forecasting-desk
+sudo .venv/bin/pip install -q -e .
+sudo .venv/bin/python -m compileall -q collector
+sudo systemctl start collector.service
+systemctl status --no-pager collector.service
+sudo systemctl start collector.timer
+```
+
+The manual tick also runs the record steps for every earlier snapshot. Then check:
+
+```
+cd /opt/forecasting-desk
+.venv/bin/python -m collector --data-dir /var/lib/collector verify
+.venv/bin/python -m collector --data-dir /var/lib/collector gaps --days 30
+sha256sum -c --quiet ~/before.sha256 && echo "all earlier snapshots unchanged"
+ls /var/lib/collector/hashes/ /var/lib/collector/snapshots/gaps/
+ls /var/lib/collector/snapshots/lifecycle | wc -l
+```
+
+`verify` must end with `Result: OK` and the `sha256sum` line must print `all earlier
+snapshots unchanged`. If the tick ran out of time, `gaps` shows how far the records
+have got; the next ticks finish them.
+
+### 9c. Roll back to stage 2, if needed
+
+```
+sudo systemctl stop collector.timer
+systemctl is-active collector.service       # repeat until "inactive"
+sudo systemctl disable --now publish-hashes.timer   # only if 8c was done
+sudo git -C /opt/forecasting-desk checkout --detach "$(cat ~/stage2-commit)"
+cd /opt/forecasting-desk
+sudo .venv/bin/pip install -q -e .
+sudo .venv/bin/python -m compileall -q collector
+sudo systemctl start collector.service
+systemctl status --no-pager collector.service
+sudo systemctl start collector.timer
+```
+
+Leave `snapshots/lifecycle/`, `snapshots/gaps/`, `hashes/` and `state/records.json` in
+place. They are permanent records, and the stage 2 code ignores them: it only reads
+snapshot files in date folders, and `state/open_events.json`. On the Mac, if 9d was
+done, put back the earlier backup script so the hash list alert stops:
+
+```
+git restore --source="$(cat ~/mac-stage2-commit)" deploy/daily_backup.sh
+```
+
+To go forward again later: `sudo git -C /opt/forecasting-desk checkout main`, then
+9b from `sudo git -C /opt/forecasting-desk pull`. The records carry on from where they
+stopped.
+
+### 9d. The Mac, after 9b
+
+The backup job runs `deploy/daily_backup.sh` from your main checkout. Once you pull, it
+also checks that yesterday's hash list is on the server, so **don't pull before 9b is
+done**, or it alerts. From the main checkout:
+
+```
+git rev-parse HEAD | tee ~/mac-stage2-commit
+git pull
+```
+
+Once 8c is done, keep a clone of the public lists outside the repo, and check the
+backup against them after a backup has run:
+
+```
+git clone https://github.com/arjun52/HASH-REPO.git ~/hash-lists
+git -C ~/hash-lists pull
+.venv/bin/python -m collector verify --snapshots-dir ~/kalshi-snapshot-backup --lists ~/hash-lists
+```
+
+It must end with `Result: OK`. Files from today aren't listed yet; that's expected.
+Run it after the 10 PM ET backup, or the next day: yesterday's list covers files up to
+midnight UTC, and the backups earlier that evening don't have the last of them yet, so
+verify would report those as `MISSING`.
