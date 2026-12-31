@@ -41,3 +41,51 @@ but left out the direct SSH test, the zone check and the first-run details until
 I asked. It also told me the first backup alert never appeared, and my own
 screenshot showed that it had. From now on I check Claude's reports against the
 plan's verification list instead of trusting its summary.
+
+## Day 3, Dec 30
+
+**Did:** Built stage 3 locally as PR #1, in a separate git worktree so work in
+progress couldn't reach the Mac's backup job. It adds lifecycle records (when
+markets close or settle), gap records for missed snapshots, a daily list of
+SHA-256 hashes of every file, a `verify` command, and an hourly publisher that
+pushes the lists to a separate public repo. On a copy of real data it wrote a list
+of 6 files, 114 lifecycle records and one gap record for the 11 slots after the
+copy ended. `verify` failed on a flipped byte, a deleted file and a name it
+couldn't date.
+
+**Decided:** Publishing runs as its own user, with a deploy key for the hash repo
+only, so the collector can't push and the key can't touch the code repo. Hashing
+runs first and doesn't depend on the other record steps. Nothing touched the
+server until after Thursday's jobless claims close. In the review, any fix that
+changed how files are written, the publisher, the systemd units, or the tick's
+lock and time budget needed my decision first.
+
+**Surprised / learned:** Two `/code-review` passes found 11 issues in code whose
+tests all passed, and eight were real bugs. On real data, all 114 backfilled
+lifecycle records were wrongly flagged as observed closes and settlements, and one
+failed publish would have stopped publishing for good. Six were fixed before
+merging, each with a failing test written first. Two, F2 and F3, are about the
+time budget and were left as tests marked to fail until they're fixed.
+
+## Day 4, Dec 31
+
+**Did:** Checked the first real burst, around the jobless claims close at 8:29 AM
+ET. Every minute from 7:59 to 8:34 had a file: 33 one-minute bursts plus three
+full snapshots, all complete and with no errors, each starting under a second into
+its minute. The markets show as active at 8:28 and closed at 8:29. Then I merged
+PR #1 and deployed stage 3. The collector was stopped for 12 seconds, and all 243
+earlier snapshots kept the same hashes. The first hash list, 103 files from Dec 29
+and 30, reached the public hash repo at 5 PM ET. `verify` matched all 103 on the
+server and on my Mac's backup, and there were no gaps.
+
+**Decided:** Deploy only after the burst check, and run stage 3 on a copy of the
+server's data first. That copy found the 8:29 close from the snapshots alone.
+Claude ran the deploy, but every command that changed the server or GitHub was
+shown to me first and needed my OK. F2 and F3 were merged as known failing tests,
+and I'm fixing them next.
+
+**Surprised / learned:** Two Claude sessions ended up with the same deploy. The
+second one found files on the server that the first had written a minute earlier,
+traced them to the other session, and stopped before changing anything. Nothing
+stops two sessions from acting on the same server at once, so it's worth checking
+before handing one a server task.
