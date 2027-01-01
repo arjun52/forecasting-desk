@@ -28,7 +28,6 @@ CHECK_TIME_EVERY_MINUTES = 500
 # The burst window (minutes before and after a close) of every snapshot whose
 # header predates the burst_before_minutes and burst_after_minutes fields.
 OLD_WINDOW = (30, 5)
-CHECKPOINT_KEYS = {"slots_through", "minutes_through", "events"}
 
 
 def _header(path) -> dict | None:
@@ -39,16 +38,11 @@ def _header(path) -> dict | None:
         return None
 
 
-def _valid_window(window) -> bool:
-    return (isinstance(window, (list, tuple)) and len(window) == 2
-            and all(type(n) is int and n >= 0 for n in window))
-
-
-def _window(path, current: tuple) -> tuple:
+def _window(path) -> tuple[int, int] | None:
     """The burst window a full snapshot ran with, as its header records it.
 
-    A header without the fields predates them, so it used OLD_WINDOW. If the
-    header can't be read or holds something else, the current window stands.
+    OLD_WINDOW for a header that predates the fields; None, with a warning, if
+    the header can't be read or holds something else.
     """
     try:
         header = storage.read_header(path)
@@ -56,13 +50,26 @@ def _window(path, current: tuple) -> tuple:
             return OLD_WINDOW
         window = (header.get("burst_before_minutes"), header.get("burst_after_minutes"))
     except READ_ERRORS as exc:
-        log.warning("gaps: cannot read %s, keeping burst window %s: %r", path.name, current, exc)
-        return current
-    if not _valid_window(window):
-        log.warning("gaps: %s has an unreadable burst window %r, keeping %s",
-                    path.name, window, current)
-        return current
+        log.warning("gaps: cannot read the burst window in %s: %r", path.name, exc)
+        return None
+    if not all(type(n) is int and n >= 0 for n in window):
+        log.warning("gaps: %s has an unreadable burst window %r", path.name, window)
+        return None
     return window
+
+
+def _window_before(data_dir, moment) -> tuple[int, int] | None:
+    """The window of the newest full snapshot that started before moment."""
+    for path in storage.newest_first(data_dir, "full"):
+        started = storage.parse_stamp(path.name.split("_")[0])
+        if started and started < moment:
+            return _window(path)
+    return None
+
+
+def _narrower(one: tuple, other: tuple) -> tuple[int, int]:
+    """The minutes both windows cover."""
+    return min(one[0], other[0]), min(one[1], other[1])
 
 
 class _Attempts:
@@ -119,12 +126,8 @@ class _Attempts:
 
 
 def is_valid(checkpoint) -> bool:
-    # "window" is missing from checkpoints saved before it was added; those
-    # were all worked out with OLD_WINDOW.
-    if not isinstance(checkpoint, dict) or checkpoint.keys() not in (
-            CHECKPOINT_KEYS, CHECKPOINT_KEYS | {"window"}):
-        return False
-    if "window" in checkpoint and not _valid_window(checkpoint["window"]):
+    if not isinstance(checkpoint, dict) or checkpoint.keys() != {
+            "slots_through", "minutes_through", "events"}:
         return False
     events = checkpoint["events"]
     return (parse_iso(checkpoint["slots_through"]) is not None
@@ -141,12 +144,16 @@ def _windows(events: dict) -> list[tuple]:
             for event, info in sorted(events.items()) for close in info["close_times"]]
 
 
-def update(data_dir, checkpoint: dict, clock: Clock, interval: int,
+def update(data_dir, checkpoint: dict, clock: Clock, interval: int, configured: tuple[int, int],
            out_of_time: Callable[[], bool] = lambda: False) -> tuple[dict, bool]:
     """Check finished slots and minutes since the checkpoint. Returns (checkpoint, caught up).
 
-    The burst window for each minute comes from the newest full snapshot before
-    it, like its close times, not from the current config.
+    A minute's burst window is the narrower of the one in the newest full
+    snapshot before it and the one in the next full snapshot after it, or the
+    configured window (what ticks use now) if there is none yet. The scheduler
+    used one of the two, so a change of window, either way, never makes a
+    minute count as missed that wasn't due. This assumes at most one change
+    between two full passes.
     """
     if out_of_time():
         return checkpoint, False
@@ -175,11 +182,21 @@ def update(data_dir, checkpoint: dict, clock: Clock, interval: int,
         slot += timedelta(minutes=interval)
     slots_through = max(slots_from, last_slot)
 
-    # Burst minutes: the events and burst window the scheduler would have had
-    # then, from the full snapshots before each minute.
+    # Burst minutes: the events the scheduler would have known about then,
+    # from the full snapshots before each minute, and the burst window it used.
     events = checkpoint["events"]
     windows = _windows(events)
-    window = tuple(checkpoint.get("window", OLD_WINDOW))
+    # Full snapshots before minutes_from - MINUTE were read by an earlier call;
+    # the window of the newest of them is read again from its header, so the
+    # checkpoint needs no new field. An unknown window is the narrowest choice.
+    unknown = _narrower(OLD_WINDOW, configured)
+    before = _window_before(data_dir, minutes_from - MINUTE) or unknown
+    read = {}
+
+    def window_of(path, fallback):
+        if path not in read:
+            read[path] = _window(path)
+        return read[path] or fallback
     # Before checking minute m, every full snapshot that started before m is
     # read. At the start of each loop, those from the minute before m are still
     # unread, so that is where a later call picks up.
@@ -199,8 +216,10 @@ def update(data_dir, checkpoint: dict, clock: Clock, interval: int,
                 log.warning("gaps: cannot read %s, keeping earlier close times: %r",
                             pending[0][1].name, exc)
             windows = _windows(events)
-            window = _window(pending[0][1], window)
+            before = window_of(pending[0][1], before)
             pending.pop(0)
+        after = window_of(pending[0][1], before) if pending else configured
+        window = _narrower(before, after)
         checked += 1
         expected = {(event, series) for event, series, close in windows
                     if in_burst(minute, close, *window)}
@@ -214,7 +233,7 @@ def update(data_dir, checkpoint: dict, clock: Clock, interval: int,
 
     _record(data_dir, missed, interval, clock)
     return {"slots_through": iso(slots_through), "minutes_through": iso(minute),
-            "events": events, "window": list(window)}, done
+            "events": events}, done
 
 
 def recorded(data_dir) -> set[tuple]:
