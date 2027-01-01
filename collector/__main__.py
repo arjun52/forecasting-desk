@@ -96,6 +96,12 @@ def _records_pass(config: Config, clock: Clock) -> records.Outcome | None:
         return records.update(config, clock, clock.monotonic() - _seconds_into_minute(clock))
 
 
+def _behind(outcome: records.Outcome) -> list[str]:
+    """The budgeted steps, named as in outcome.errors, that haven't caught up."""
+    return [step for step, done in (("lifecycle", outcome.lifecycle_caught_up),
+                                    ("gaps", outcome.gaps_caught_up)) if not done]
+
+
 def _records(config: Config, clock: Clock) -> int:
     """Write whatever hash, lifecycle and gap records are due. No network.
 
@@ -122,7 +128,9 @@ def _records(config: Config, clock: Clock) -> int:
             clock.sleep(1)
             continue
         outcome, busy_since = result, None
-        if outcome.errors or (outcome.lifecycle_caught_up and outcome.gaps_caught_up):
+        # Carry on while a step that worked this pass is still behind; one that fails
+        # on every pass (an unreadable list, say) doesn't hold up the others.
+        if all(step in outcome.errors for step in _behind(outcome)):
             break
         log.info("records: not caught up yet; going on after the next minute's tick")
         clock.sleep(60 - _seconds_into_minute(clock) + TICK_HEAD_START)
@@ -139,6 +147,8 @@ def _records(config: Config, clock: Clock) -> int:
         return 2
     if outcome.errors:
         print(f"failed steps: {', '.join(outcome.errors)} (see the log)", file=sys.stderr)
+        if _behind(outcome):
+            print(f"steps not caught up: {', '.join(_behind(outcome))}", file=sys.stderr)
         return 1
     return 0
 

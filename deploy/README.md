@@ -602,7 +602,8 @@ nice -n 19 .venv/bin/python -m collector --data-dir ~/s3check records
 ```
 
 `records` prints its counts once it has caught up. On a long history that can take
-several minutes, because it works only up to second 50 of each minute, as a tick does.
+several minutes, because it works only up to second 50 of each minute, as a tick does. If
+a step fails, it says which, and which steps aren't caught up.
 
 Every lifecycle record, one per line:
 

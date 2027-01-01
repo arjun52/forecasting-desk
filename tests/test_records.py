@@ -441,6 +441,47 @@ def test_the_records_command_never_takes_the_lock_after_second_50(tmp_path, monk
     assert tries[0] == "12:30:05" and tries[1] == "12:31:10" and tries[-1] == "12:32:10"
 
 
+def test_a_failing_step_does_not_stop_the_others_catching_up(tmp_path, monkeypatch, capsys):
+    """PR #2 review: a hash list step that fails on every pass (an unreadable list, say)
+    ended `records` after one pass, with lifecycle and gaps only half done."""
+    write_run(tmp_path, "12:00", "full", [row("KXAAA-30JAN02-T1")])
+    clock = FakeClock(moment("12:30") + timedelta(seconds=5))
+    monkeypatch.setattr("collector.__main__.Clock", lambda: clock)
+
+    def unreadable_list(data_dir, now):
+        raise ValueError("cannot read 2030-01-01.sha256")
+    monkeypatch.setattr(hashes, "write_due_list", unreadable_list)
+    calls = []
+
+    def replay(data_dir, checkpoint, clock_, out_of_time):
+        calls.append(clock.now().strftime("%H:%M:%S"))
+        if len(calls) == 1:
+            clock.elapsed += 45          # to 12:30:50, out of time
+        return checkpoint, len(calls) >= 2
+    monkeypatch.setattr(lifecycle, "update", replay)
+    assert run_main("records", data_dir=tmp_path) == 1
+    assert calls == ["12:30:05", "12:31:10"]
+    err = capsys.readouterr().err
+    assert "failed steps: hash list" in err and "steps not caught up" not in err
+
+
+def test_records_says_which_steps_are_not_caught_up(tmp_path, monkeypatch, capsys):
+    """A step that fails on every pass is given up on once the others are done, and
+    `records` says it isn't caught up."""
+    write_run(tmp_path, "12:00", "full", [row("KXAAA-30JAN02-T1")])
+    clock = FakeClock(moment("12:30") + timedelta(seconds=5))
+    monkeypatch.setattr("collector.__main__.Clock", lambda: clock)
+
+    def broken(*args):
+        raise OSError("disk error")
+    monkeypatch.setattr(lifecycle, "update", broken)
+    assert run_main("records", data_dir=tmp_path) == 1
+    err = capsys.readouterr().err
+    assert "failed steps: lifecycle" in err
+    assert "steps not caught up: lifecycle" in err
+    assert clock.sleeps == []            # gaps caught up in the first pass
+
+
 def test_the_records_command_gives_up_if_the_lock_stays_busy(tmp_path, monkeypatch, capsys):
     """If another run keeps the lock for two minutes between passes, records stops
     with exit 2 rather than wait for ever, and still lists what it wrote."""

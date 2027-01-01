@@ -86,7 +86,9 @@ these steps after each tick. It works in passes that keep the tick's budget: a p
 only before second 50 of a minute and stops its lifecycle and gap work there, and the next
 starts 10 seconds into the following minute, once that minute's tick is done with the run
 lock (it waits up to two minutes, then exits with 2). On a large backlog it keeps going
-until caught up, about 40 seconds of work a minute.
+until caught up, about 40 seconds of work a minute. A step that fails on every pass doesn't
+stop the others: once they are caught up it exits with 1, naming the failed steps and any
+that aren't caught up.
 
 `verify` recomputes every listed hash and reports changed or missing files, problems in
 the lists and names it can't date. To check a backup against the published lists:
