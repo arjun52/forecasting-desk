@@ -1,6 +1,7 @@
 """The record steps end to end: tick hook, commands, and the promises they keep."""
 
 import shutil
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -287,7 +288,9 @@ def test_verify_exit_codes(config, clock, tmp_path, capsys):
                  "--lists", str(tmp_path / "hashes")]) == 1
 
 
-def test_the_records_command_lists_what_it_wrote(tmp_path, capsys):
+def test_the_records_command_lists_what_it_wrote(tmp_path, capsys, monkeypatch):
+    clock = FakeClock(moment("12:30") + timedelta(seconds=5))   # early in a minute
+    monkeypatch.setattr("collector.__main__.Clock", lambda: clock)
     write_run(tmp_path, "12:00", "full", [row("KXAAA-30JAN02-T1", "closed")])
     assert run_main("records", data_dir=tmp_path) == 0
     out = capsys.readouterr().out
@@ -342,20 +345,166 @@ def test_a_lifecycle_run_that_fails_partway_loses_no_records(config, clock, monk
         (ticker, "active", "closed")]
 
 
-@pytest.mark.xfail(strict=True, reason="review F3: the fix changes the lock or time budget; needs Arjun")
 def test_the_records_command_stops_before_the_next_tick(tmp_path, monkeypatch):
-    """F3: `records` holds the run lock, so on the live data folder its lifecycle and
-    gap work must run out of time before the next minute's tick starts, as the
-    tick's own record steps do. Here it never runs out of time."""
+    """F3: `records` holds the run lock, so on the live data folder each pass must run
+    out of time at second 50 of its minute, as a tick's record steps do, then let the
+    next minute's tick have the lock before it carries on."""
     write_run(tmp_path, "12:00", "full", [row("KXAAA-30JAN02-T1")])
     clock = FakeClock(moment("12:30") + timedelta(seconds=5))
     monkeypatch.setattr("collector.__main__.Clock", lambda: clock)
-    seen = []
+    passes, sleeps, lock_free, tick = [], [], [], ExitStack()
 
     def long_replay(data_dir, checkpoint, clock_, out_of_time):
-        clock.elapsed += 70       # past 12:31:00, when the next tick starts
-        seen.append(out_of_time())
-        return checkpoint, False
+        probes = [(clock.now().strftime("%H:%M:%S"), out_of_time())]
+        if not passes:            # a long replay: probe at 12:30:49 and 12:30:50
+            clock.elapsed += 44
+            probes.append((clock.now().strftime("%H:%M:%S"), out_of_time()))
+            clock.elapsed += 1
+            probes.append((clock.now().strftime("%H:%M:%S"), out_of_time()))
+        passes.append(probes)
+        return checkpoint, len(passes) == 2
+
+    def sleep(seconds):
+        if not sleeps:            # records waits for the next minute without the lock
+            with state.run_lock(tmp_path) as locked:
+                lock_free.append(locked)
+        sleeps.append(seconds)
+        clock.elapsed += seconds
+        if len(sleeps) == 1:      # that minute's tick takes the lock at 12:31:10 ...
+            assert tick.enter_context(state.run_lock(tmp_path))
+        if clock.now() >= moment("12:31") + timedelta(seconds=12):
+            tick.close()          # ... and lets it go at 12:31:12
     monkeypatch.setattr(lifecycle, "update", long_replay)
-    run_main("records", data_dir=tmp_path)
-    assert seen == [True]
+    monkeypatch.setattr(clock, "sleep", sleep)
+
+    assert run_main("records", data_dir=tmp_path) == 0
+    assert passes == [[("12:30:05", False), ("12:30:49", False), ("12:30:50", True)],
+                      [("12:31:12", False)]]
+    assert lock_free == [True]
+    assert sleeps == [20, 1, 1]
+    assert [(g["kind"], g["missed"], g["reason"]) for g in gap_records(tmp_path)] == [
+        ("full", ["2030-01-02T12:15:00Z"], "collector_not_running")]
+
+
+def spy_on_passes(monkeypatch, clock):
+    """The times `records` tries to start a pass, as HH:MM:SS."""
+    import collector.__main__ as cli
+    tries, real = [], cli._records_pass
+    def spy(config, clock_):
+        tries.append(clock.now().strftime("%H:%M:%S"))
+        return real(config, clock_)
+    monkeypatch.setattr(cli, "_records_pass", spy)
+    return tries
+
+
+def test_the_records_command_waits_to_start_late_in_a_minute(tmp_path, monkeypatch):
+    """PR #2 review: started at second 55, `records` would hold the lock while it reads and
+    saves checkpoints and lists files, which can run past :00 and skip that tick. It waits
+    until 10 s into the next minute instead."""
+    write_run(tmp_path, "12:00", "full", [row("KXAAA-30JAN02-T1")])
+    clock = FakeClock(moment("12:30") + timedelta(seconds=55))
+    monkeypatch.setattr("collector.__main__.Clock", lambda: clock)
+    tries = spy_on_passes(monkeypatch, clock)
+    assert run_main("records", data_dir=tmp_path) == 0
+    assert tries == ["12:31:10"]
+    assert clock.sleeps == [15]
+
+
+def test_the_records_command_never_takes_the_lock_after_second_50(tmp_path, monkeypatch):
+    """PR #2 review: a tick that lets go of the lock at 12:31:58 is followed by the 12:32
+    tick, so `records` stops trying at 12:31:50 and starts its next pass at 12:32:10."""
+    write_run(tmp_path, "12:00", "full", [row("KXAAA-30JAN02-T1")])
+    clock = FakeClock(moment("12:30") + timedelta(seconds=5))
+    monkeypatch.setattr("collector.__main__.Clock", lambda: clock)
+    calls = []
+
+    def replay(data_dir, checkpoint, clock_, out_of_time):
+        calls.append(clock.now().strftime("%H:%M:%S"))
+        if len(calls) == 1:
+            clock.elapsed += 45          # to 12:30:50, out of time
+        return checkpoint, len(calls) >= 2
+    monkeypatch.setattr(lifecycle, "update", replay)
+    tries = spy_on_passes(monkeypatch, clock)
+    slow_tick_ends, held = moment("12:31") + timedelta(seconds=58), []
+    with ExitStack() as tick:
+        def sleep(seconds):
+            clock.elapsed += seconds
+            if not held and clock.now() < slow_tick_ends:
+                held.append(tick.enter_context(state.run_lock(tmp_path)))   # a slow tick
+                assert held == [True]
+            elif clock.now() >= slow_tick_ends:
+                tick.close()
+        monkeypatch.setattr(clock, "sleep", sleep)
+        assert run_main("records", data_dir=tmp_path) == 0
+    assert calls == ["12:30:05", "12:32:10"]
+    assert all(int(t[-2:]) < 50 for t in tries), tries
+    assert tries[0] == "12:30:05" and tries[1] == "12:31:10" and tries[-1] == "12:32:10"
+
+
+def test_a_failing_step_does_not_stop_the_others_catching_up(tmp_path, monkeypatch, capsys):
+    """PR #2 review: a hash list step that fails on every pass (an unreadable list, say)
+    ended `records` after one pass, with lifecycle and gaps only half done."""
+    write_run(tmp_path, "12:00", "full", [row("KXAAA-30JAN02-T1")])
+    clock = FakeClock(moment("12:30") + timedelta(seconds=5))
+    monkeypatch.setattr("collector.__main__.Clock", lambda: clock)
+
+    def unreadable_list(data_dir, now):
+        raise ValueError("cannot read 2030-01-01.sha256")
+    monkeypatch.setattr(hashes, "write_due_list", unreadable_list)
+    calls = []
+
+    def replay(data_dir, checkpoint, clock_, out_of_time):
+        calls.append(clock.now().strftime("%H:%M:%S"))
+        if len(calls) == 1:
+            clock.elapsed += 45          # to 12:30:50, out of time
+        return checkpoint, len(calls) >= 2
+    monkeypatch.setattr(lifecycle, "update", replay)
+    assert run_main("records", data_dir=tmp_path) == 1
+    assert calls == ["12:30:05", "12:31:10"]
+    err = capsys.readouterr().err
+    assert "failed steps: hash list" in err and "steps not caught up" not in err
+
+
+def test_records_says_which_steps_are_not_caught_up(tmp_path, monkeypatch, capsys):
+    """A step that fails on every pass is given up on once the others are done, and
+    `records` says it isn't caught up."""
+    write_run(tmp_path, "12:00", "full", [row("KXAAA-30JAN02-T1")])
+    clock = FakeClock(moment("12:30") + timedelta(seconds=5))
+    monkeypatch.setattr("collector.__main__.Clock", lambda: clock)
+
+    def broken(*args):
+        raise OSError("disk error")
+    monkeypatch.setattr(lifecycle, "update", broken)
+    assert run_main("records", data_dir=tmp_path) == 1
+    err = capsys.readouterr().err
+    assert "failed steps: lifecycle" in err
+    assert "steps not caught up: lifecycle" in err
+    assert clock.sleeps == []            # gaps caught up in the first pass
+
+
+def test_the_records_command_gives_up_if_the_lock_stays_busy(tmp_path, monkeypatch, capsys):
+    """If another run keeps the lock for two minutes between passes, records stops
+    with exit 2 rather than wait for ever, and still lists what it wrote."""
+    write_run(tmp_path, "12:00", "full", [row("KXAAA-30JAN02-T1")])
+    clock = FakeClock(moment("12:30") + timedelta(seconds=5))
+    monkeypatch.setattr("collector.__main__.Clock", lambda: clock)
+    monkeypatch.setattr(lifecycle, "update",
+                        lambda data_dir, checkpoint, clock_, out_of_time: (checkpoint, False))
+    sleeps = []
+    tries = spy_on_passes(monkeypatch, clock)
+    with ExitStack() as other_run:
+        def sleep(seconds):
+            if not sleeps:        # another run takes the lock while records waits
+                assert other_run.enter_context(state.run_lock(tmp_path))
+            sleeps.append(seconds)
+            clock.elapsed += seconds
+        monkeypatch.setattr(clock, "sleep", sleep)
+        assert run_main("records", data_dir=tmp_path) == 2
+    # Tries each second from 12:31:10 to :49, pauses to 12:32:10, and so on; it gives
+    # up 120 s after the lock was first found busy, never trying at second 50 or later.
+    assert tries[:3] == ["12:30:05", "12:31:10", "12:31:11"] and tries[-1] == "12:33:10"
+    assert len(tries) == 1 + 40 + 40 + 1 and all(int(t[-2:]) < 50 for t in tries)
+    assert sleeps == [65] + [1] * 40 + [20] + [1] * 40 + [20]
+    captured = capsys.readouterr()
+    assert "the run lock stayed busy for 120 s" in captured.err
+    assert "new hash lists: 1" in captured.out

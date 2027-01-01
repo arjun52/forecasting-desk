@@ -53,6 +53,11 @@ Line numbers are those the review named, on the branch as it was reviewed.
      only for slots that have no full file.
   3. Remove the `xfail` marker; the test must then pass.
 - **Decision (Arjun):** leave the test marked `xfail` and file a GitHub issue for the fix.
+- **Decision (Arjun, 2026-12-31):** fix it after all, as proposed. Done in `3173952`, before
+  any issue was filed, and the `xfail` mark is removed. A second test,
+  `test_headers_are_read_only_for_minutes_that_need_them`, shows that with time to spare
+  only the 25 burst headers in the event's window are read, each once; on the code before
+  the fix it read 26, including a failed header for a slot that had a full file.
 
 ## F3. The records command holds the run lock with no time budget
 
@@ -83,6 +88,17 @@ Line numbers are those the review named, on the branch as it was reviewed.
 - **Decision (Arjun):** README.md now says `records` is for copies of the data
   (`59db753`). The code fix is left open: the test stays marked `xfail`, and a GitHub
   issue is to be filed.
+- **Decision (Arjun, 2026-12-31):** fix it after all, as proposed. Done in `9078602`, before
+  any issue was filed, and the `xfail` mark is removed. Details the proposal left open:
+  the next pass starts 10 s into the next minute; if a run still holds the lock then,
+  `records` tries again each second for up to 120 s, then exits with 2 and still lists
+  what it wrote; a first pass that finds the lock busy exits with 2 at once, as before.
+  The `xfail` test was rewritten, since its replay never caught up and would now run
+  forever: it checks that the budget ends at 12:30:50 for a pass begun at 12:30:05, that
+  the lock is free while `records` waits, and that the second pass starts only after a
+  tick holding the lock until 12:31:12 lets go. A new test covers the 120 s limit, and
+  `test_the_records_command_lists_what_it_wrote` now uses a fake clock 5 s into a
+  minute, so it never waits for real.
 
 ## F4. verify against a clone of the hash repo always fails
 
@@ -232,3 +248,36 @@ Line numbers are those the review named, on the branch as it was reviewed.
   and extended: a settlement seen later, between two sightings, is still flagged.
   Lifecycle files already written on a copy keep their old flags; none exist on the
   server yet.
+
+## Review of PR #2 (the F2 and F3 fixes)
+
+The Claude code review of PR #2 found two more problems in the new `records` loop, both
+real bugs, fixed test-first on the same branch at Arjun's request.
+
+### R1. records could take the lock late in a minute and run past the next tick
+
+- **Where:** `collector/__main__.py`, `_records_pass`
+- **Problem:** a pass started whenever the lock was free, even at second 58: on the first
+  try, or while waiting for a tick that let go of the lock late. Lifecycle and gap work
+  then stopped at once, but reading and saving the checkpoints and listing files still ran
+  under the lock and could reach :00, so that minute's tick was skipped.
+- **Fix:** `f65a1d4`. A pass starts only before second 50; after that, `records` waits
+  until 10 s into the next minute. The lock wait is now measured in elapsed time,
+  since it can span those pauses. Tests:
+  `test_the_records_command_waits_to_start_late_in_a_minute` (before the fix the pass
+  started at 12:30:55) and `test_the_records_command_never_takes_the_lock_after_second_50`
+  (before the fix it started at 12:31:58, two seconds before the 12:32 tick);
+  `test_the_records_command_gives_up_if_the_lock_stays_busy` now checks it never tries at
+  second 50 or later and gives up 120 s after first finding the lock busy.
+
+### R2. records stopped after one pass when any step failed
+
+- **Where:** `collector/__main__.py`, the `records` loop
+- **Problem:** any step error ended the loop after one budgeted pass, about 45 s of
+  work, so a hash list step failing on every pass (an unreadable list, the F9 case)
+  left lifecycle and gaps half done, and the message named only the failed step.
+- **Fix:** `01010cf`. Passes go on while a step that worked is still behind; a step that
+  fails on every pass is given up on once the others are done. It then exits with 1,
+  naming the failed steps and any that aren't caught up. Tests:
+  `test_a_failing_step_does_not_stop_the_others_catching_up` (before the fix, one pass)
+  and `test_records_says_which_steps_are_not_caught_up` (before the fix, no such line).
