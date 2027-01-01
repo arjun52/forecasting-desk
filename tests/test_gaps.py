@@ -1,6 +1,7 @@
 import json
 from datetime import timedelta
 
+import pytest
 from fake_kalshi import FakeClock
 from stage2_files import at, gap_records, row, write_run
 
@@ -11,7 +12,7 @@ FAR = "2030-01-20T13:29:00Z"      # a close time with no burst window on the tes
 
 
 def update(data_dir, now, checkpoint=None, **kwargs):
-    return gaps.update(data_dir, checkpoint or {}, FakeClock(at(now)), 15, 30, 5, **kwargs)
+    return gaps.update(data_dir, checkpoint or {}, FakeClock(at(now)), 15, **kwargs)
 
 
 def fulls(data_dir, *times, close=FAR, **kwargs):
@@ -127,6 +128,97 @@ def test_a_close_time_moved_earlier_uses_what_the_scheduler_knew(tmp_path):
     # 12:50 to 12:59 fell inside the new window but before the scheduler
     # could know it, so they are not recorded as missed.
     assert gap_records(tmp_path) == []
+
+
+# --- the burst window recorded in full snapshot headers ---
+
+CLOSE = "2030-01-02T13:29:00Z"
+WIDE = {"burst_before_minutes": 180, "burst_after_minutes": 5}
+
+
+def quarter_hours(start, end):
+    first, last = at(start), at(end)
+    times = []
+    while first <= last:
+        times.append(first.strftime("%H:%M"))
+        first += timedelta(minutes=15)
+    return times
+
+
+def missed_minutes(data_dir):
+    return sorted(t[11:16] for g in gap_records(data_dir) if g["kind"] == "burst"
+                  for t in g["missed"])
+
+
+def test_snapshots_without_a_recorded_window_keep_the_old_one(tmp_path):
+    """Files from before the header had the window used 30 minutes, whatever the config
+    says now, so working them out again flags nothing before 12:59."""
+    fulls(tmp_path, *quarter_hours("10:00", "13:30"), close=CLOSE)
+    bursts(tmp_path, "12:59", "13:34")
+    update(tmp_path, "13:40")
+    assert gap_records(tmp_path) == []
+
+
+def test_a_recorded_window_is_used(tmp_path):
+    fulls(tmp_path, *quarter_hours("10:00", "13:30"), close=CLOSE, **WIDE)
+    bursts(tmp_path, "12:59", "13:34")
+    checkpoint, done = update(tmp_path, "13:40")
+    missed = missed_minutes(tmp_path)
+    # 10:29 to 12:58 is 150 minutes, 10 of them covered by full passes.
+    assert (missed[0], missed[-1], len(missed)) == ("10:29", "12:58", 140)
+    assert "10:30" not in missed and "12:45" not in missed
+    assert {g["reason"] for g in gap_records(tmp_path)} == {"collector_not_running"}
+    assert done and checkpoint["window"] == [180, 5]
+
+
+def test_the_window_changes_with_the_snapshots(tmp_path):
+    """Old files up to 10:45, then the wider window from the 11:00 pass on. A minute
+    uses the window of the newest full snapshot before it, as its close times do."""
+    fulls(tmp_path, *quarter_hours("09:00", "10:45"), close=CLOSE)
+    fulls(tmp_path, *quarter_hours("11:00", "13:30"), close=CLOSE, **WIDE)
+    bursts(tmp_path, "12:59", "13:34")
+    update(tmp_path, "13:40")
+    missed = missed_minutes(tmp_path)
+    # 11:01 to 12:58 is 118 minutes, 7 of them covered by full passes.
+    assert (missed[0], missed[-1], len(missed)) == ("11:01", "12:58", 111)
+
+
+def test_a_later_call_keeps_the_window(tmp_path):
+    fulls(tmp_path, *quarter_hours("09:00", "10:45"), close=CLOSE)
+    fulls(tmp_path, *quarter_hours("11:00", "13:30"), close=CLOSE, **WIDE)
+    bursts(tmp_path, "12:59", "13:34")
+    checkpoint, _ = update(tmp_path, "11:40")
+    assert checkpoint["window"] == [180, 5]
+    update(tmp_path, "13:40", checkpoint)
+    missed = missed_minutes(tmp_path)
+    assert (missed[0], missed[-1], len(missed)) == ("11:01", "12:58", 111)
+
+
+def test_an_unreadable_window_keeps_the_one_before(tmp_path, caplog):
+    fulls(tmp_path, *quarter_hours("10:00", "10:15"), close=CLOSE, **WIDE)
+    fulls(tmp_path, "10:30", close=CLOSE, burst_before_minutes="3h", burst_after_minutes=5)
+    fulls(tmp_path, "10:45", close=CLOSE, **WIDE)
+    update(tmp_path, "10:50")
+    assert missed_minutes(tmp_path) == ["10:29", *[f"10:{m}" for m in range(31, 45)],
+                                        *[f"10:{m}" for m in range(46, 50)]]
+    assert "unreadable burst window ('3h', 5), keeping (180, 5)" in caplog.text
+
+
+@pytest.mark.parametrize("window, valid", [
+    (None, True),              # saved before the window was added: OLD_WINDOW
+    ([180, 5], True),
+    ([30], False),
+    (["30", 5], False),
+    ([-1, 5], False),
+    ([True, 5], False),
+])
+def test_checkpoints_with_and_without_a_window(tmp_path, window, valid):
+    fulls(tmp_path, "12:00")
+    checkpoint, _ = update(tmp_path, "12:20")
+    del checkpoint["window"]
+    if window is not None:
+        checkpoint["window"] = window
+    assert gaps.is_valid(checkpoint) is valid
 
 
 # --- running again ---

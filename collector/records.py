@@ -66,8 +66,7 @@ def update(config: Config, clock: Clock, started: float | None = None) -> Outcom
     try:
         saved = _checkpoint(checkpoints, "gaps", gaps.is_valid)
         checkpoints["gaps"], outcome.gaps_caught_up = gaps.update(
-            data_dir, saved, clock, config.full_interval_minutes,
-            config.burst_before_minutes, config.burst_after_minutes, out_of_time)
+            data_dir, saved, clock, config.full_interval_minutes, out_of_time)
         state.save_checkpoints(data_dir, checkpoints)
     except Exception:
         log.exception("gap step failed; it will be tried again at the next tick")

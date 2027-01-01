@@ -27,7 +27,9 @@ def test_hand_built_stage2_files_match_what_stage2_writes(run, api, tmp_path):
     real = list(storage.read_records(run().path))
     made = list(storage.read_records(write_run(tmp_path, "12:00", "full",
                                                [row("KXAAA-30JAN03-T1")])))
-    assert made[0].keys() == real[0].keys()
+    # Headers gained the burst window after stage 2; the old files don't have it.
+    assert real[0].keys() - made[0].keys() == {"burst_before_minutes", "burst_after_minutes"}
+    assert made[0].keys() <= real[0].keys()
     assert made[1].keys() == real[1].keys()
     assert made[0]["series"]["KXAAA-30JAN03-T1".split("-")[0]].keys() == \
         real[0]["series"]["KXAAA"].keys()

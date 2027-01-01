@@ -31,6 +31,9 @@ full_interval_minutes = 15
 depth_levels = 10
 finalized_retention_days = 7
 # Every tick (one a minute) collects events closing within this window.
+# Each snapshot's header records these two values, and the gap step reads them
+# from there, so changing them never rewrites what earlier minutes expected.
+# Snapshots from before the header had them used 30 and 5.
 burst_before_minutes = 30
 burst_after_minutes = 5
 

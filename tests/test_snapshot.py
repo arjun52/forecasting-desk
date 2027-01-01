@@ -35,6 +35,8 @@ def test_full_run(run, api, config):
     assert header["run_type"] == "full" and header["complete"] is True
     assert header["errors"] == [] and header["row_count"] == 2
     assert header["scheduled_slot"] == "2030-01-02T12:00:00Z"
+    assert (header["burst_before_minutes"], header["burst_after_minutes"]) == (
+        config.burst_before_minutes, config.burst_after_minutes)
     assert header["exchange_status"]["trading_active"] is True
     assert result.path.name == "20300102T120730Z_full.jsonl.gz"
 

@@ -321,6 +321,10 @@ def run_snapshot(config: Config, client: KalshiClient, clock: Clock,
         "started_at": iso(started),
         "finished_at": iso(clock.now()),
         "scheduled_slot": iso(slot),
+        # The burst window this run was configured with. The gap step reads it
+        # from full snapshots to know which minutes were due at the time.
+        "burst_before_minutes": config.burst_before_minutes,
+        "burst_after_minutes": config.burst_after_minutes,
         "complete": not errors,
         "exchange_status": exchange_status,
         "disk": disk,
