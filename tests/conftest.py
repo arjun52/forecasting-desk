@@ -19,7 +19,10 @@ def clock():
 @pytest.fixture
 def config(tmp_path):
     real = load_config(REPO / "config" / "collector.toml")
-    return replace(real, series=("KXAAA", "KXBBB"), data_dir=tmp_path / "data")
+    # The tests' times are written around a 30-minute burst window; the shipped
+    # value is checked in test_config, and the wider one in its own tests.
+    return replace(real, series=("KXAAA", "KXBBB"), data_dir=tmp_path / "data",
+                   burst_before_minutes=30, burst_after_minutes=5)
 
 
 @pytest.fixture

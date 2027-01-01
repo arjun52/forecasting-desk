@@ -8,7 +8,7 @@ The repo is empty (no commits). The Mac has Python 3.13.5 and Ubuntu 24.04 LTS s
 
 **Decisions made**
 - Series: headline and core CPI, payrolls, U3, plus the other six topics (12 series).
-- Cadence: every 15 minutes, plus every minute from 30 minutes before a market closes until 5 minutes after.
+- Cadence: every 15 minutes, plus every minute from 3 hours before a market closes until 5 minutes after. Until the change in January 2027 the minute window started 30 minutes before the close; trading in the Dec 31 jobless claims markets peaked 1 to 3 hours before it.
 - Host: a Google Cloud e2-micro run by systemd. The owner creates it; no cloud resources are created from here. The Mac is for development, tests and backups only.
 - Hashes go to a separate public repo, pushed daily by the server.
 
@@ -101,7 +101,7 @@ README.md
 The scheduler does one thing: run `python -m collector tick` every minute. Each tick is a short-lived process that decides what is due and exits.
 
 1. **Full pass** if the current 15-minute UTC slot has no full snapshot yet. After downtime, the next tick catches the current slot. If a listing or order book failed, the next ticks try again, up to three full snapshots per slot. Every attempt is kept.
-2. **Otherwise, burst** for any event with a market closing in the next 30 minutes or whose `close_time` passed in the last 5 minutes, whatever its status. The extra 5 minutes capture the observed close. It fetches only those events, also without a status filter, so a paused market keeps its one-minute snapshots.
+2. **Otherwise, burst** for any event with a market closing in the next 3 hours or whose `close_time` passed in the last 5 minutes, whatever its status. Both numbers are `burst_before_minutes` and `burst_after_minutes` in the config. The extra 5 minutes capture the observed close. It fetches only those events, also without a status filter, so a paused market keeps its one-minute snapshots.
 3. **Otherwise** exit without a network call.
 
 Close times come from `state/open_events.json`, refreshed by each full pass. That file is disposable and is not part of the dataset. A file lock prevents overlapping runs, and each run has a 55-second deadline.
@@ -146,7 +146,7 @@ One new gzipped JSONL file per run:
 
 `snapshots/2026-12-28/20261228T214500Z_full.jsonl.gz` (or `_burst`)
 
-- **Line 1, run header:** schema version, run type, start and end time, exchange status, disk usage, series requested, counts, errors, `complete: true|false`.
+- **Line 1, run header:** schema version, run type, start and end time, exchange status, disk usage, series requested, counts, errors, `complete: true|false`, and the burst window the run was configured with (`burst_before_minutes`, `burst_after_minutes`; older headers don't have them, and those runs used 30 and 5).
 - **Then one line per market:**
   - `snapshot_ts` (our clock, when the book arrived), `quote_ts` (our clock, when the listing arrived)
   - `book_api_date`, `quote_api_date`: the API's HTTP `Date` header for each response. Order books carry no timestamp of their own, so this is the only server time available
@@ -205,7 +205,7 @@ Gaps are written to disk as they are found, not just worked out on request.
 - **Failed run:** if nothing succeeds, the run writes a `_failed` file containing only the header and the errors. It holds no market rows, and the slot still counts as missing.
 - **Missed slots:** each tick compares the slots that should exist since the first snapshot with the files on disk. Any finished slot that is missing and not already recorded goes into a new write-once file, `snapshots/gaps/<detected_at>_gap.json`. It holds the start, end, missed slots, detection time and reason.
 - **Reasons:** `collector_not_running` (no attempt was made) or `api_failure` (attempts were made and failed). The collector can't tell a reboot from a stopped timer, so it doesn't guess.
-- **Missed burst minutes** are recorded the same way. The close times used for each minute are the ones the scheduler had then, worked out from the full snapshots before that minute with the scheduler's own rule. A minute counts as covered by a burst file listing the event, or by a full pass in that minute.
+- **Missed burst minutes** are recorded the same way. The close times used for each minute are the ones the scheduler had then, worked out from the full snapshots before that minute with the scheduler's own rule. The burst window comes from the run headers too (30 and 5 for headers without it): a minute is checked against the narrower of the window in the newest full snapshot before it and the one in the next full snapshot after it, or the window ticks use now if there is no later one yet. The scheduler used one of the two, so widening or narrowing the window never records a minute as missed that wasn't due, whether now or when the records are worked out again. The cost is that, between a change and the next successful full pass (15 minutes, longer if full passes fail), only minutes both windows cover are checked. This assumes the window changes at most once between two full passes. A minute counts as covered by a burst file listing the event, or by a full pass in that minute.
 - **A close time that moves earlier** is learned only from the next successful full pass, up to about 15 minutes later (longer if listings fail). Burst minutes before that aren't run and aren't recorded as gaps either, since the scheduler didn't expect them. The lifecycle record of the moved `close_time` shows when it changed, which tells how much of the window was missed.
 - A gap file is named after its detection time. Before writing, the step drops any slot or minute already in an earlier gap file, so working it out again adds no duplicate. Only finished slots and minutes are checked.
 - **Partial runs** list each missing series and ticker in their header. `python -m collector gaps` reports these alongside the gap files.

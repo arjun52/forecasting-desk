@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
 
@@ -8,6 +9,7 @@ import httpx
 import pytest
 from conftest import REPO
 from fake_kalshi import market
+from stage2_files import gap_records
 
 import collector.client
 from collector import storage
@@ -137,6 +139,35 @@ def test_a_whole_window_has_a_snapshot_every_minute(tick, api):
     assert kinds[-1] is None and None not in kinds[:-1]
     assert kinds.count("full") == 3     # 13:00, 13:15 and 13:30
     assert kinds.count("burst") == 33
+
+
+def test_a_three_hour_window_is_collected_and_checked(tick, api, config, clock):
+    """With the shipped 180-minute window, a 13:29 close is due from 10:29, so every
+    tick from the clock's start is a burst. Each header records the window, and the
+    gap step checks the minutes it made due: here 12:11 to 12:14, when no tick ran."""
+    wide = replace(config, burst_before_minutes=180)
+    closing_soon(api)
+
+    def run_at(when):
+        hour, minute = map(int, when.split(":"))
+        clock.elapsed = (datetime(2030, 1, 2, hour, minute, tzinfo=timezone.utc)
+                         - clock.start).total_seconds()
+        before = names(wide)
+        _tick(wide, clock)
+        return sorted(names(wide) - before)
+
+    assert run_at("12:08") == ["20300102T120800Z_full.jsonl.gz"]
+    assert run_at("12:09") == ["20300102T120900Z_burst.jsonl.gz"]
+    assert run_at("12:10") == ["20300102T121000Z_burst.jsonl.gz"]
+    assert run_at("12:15") == ["20300102T121500Z_full.jsonl.gz"]
+    assert run_at("12:16") == ["20300102T121600Z_burst.jsonl.gz"]
+    for kind in ("full", "burst"):
+        header = storage.read_header(newest(wide, kind))
+        assert (header["burst_before_minutes"], header["burst_after_minutes"]) == (180, 5)
+    gap, = gap_records(wide.data_dir)
+    assert (gap["kind"], gap["event_ticker"], gap["reason"]) == (
+        "burst", "KXAAA-30JAN02", "collector_not_running")
+    assert gap["missed"] == [f"2030-01-02T12:{m}:00Z" for m in range(11, 15)]
 
 
 def test_a_failed_burst_is_recorded(tick, api, config):
