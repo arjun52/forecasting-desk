@@ -79,6 +79,11 @@ TICK_HEAD_START = 10       # seconds into a minute; by then that minute's tick h
 LOCK_WAIT_SECONDS = 120
 
 
+def _seconds_into_minute(clock: Clock) -> float:
+    now = clock.now()
+    return now.second + now.microsecond / 1_000_000
+
+
 def _records_pass(config: Config, clock: Clock) -> records.Outcome | None:
     """One pass of the record steps under the run lock, or None if another run has it.
 
@@ -88,37 +93,39 @@ def _records_pass(config: Config, clock: Clock) -> records.Outcome | None:
     with run_lock(config.data_dir) as locked:
         if not locked:
             return None
-        now = clock.now()
-        into_minute = now.second + now.microsecond / 1_000_000
-        return records.update(config, clock, clock.monotonic() - into_minute)
+        return records.update(config, clock, clock.monotonic() - _seconds_into_minute(clock))
 
 
 def _records(config: Config, clock: Clock) -> int:
     """Write whatever hash, lifecycle and gap records are due. No network.
 
     Meant for copies of the data: on the server each tick already runs these
-    steps. When a pass is not caught up, the next one starts only after the
-    next minute's tick has had its turn, so ticks are never skipped.
+    steps. A pass starts only before second 50: later, reading and saving the
+    checkpoints could still be going when the next minute's tick starts. When a
+    pass is not caught up, the next one starts after that tick has had its turn.
     """
     before = records.recent_files(config.data_dir)
-    outcome = _records_pass(config, clock)
-    if outcome is None:
-        print("another run is in progress; try again in a minute", file=sys.stderr)
-        return 2
-    gave_up = False
-    while not outcome.errors and not (outcome.lifecycle_caught_up and outcome.gaps_caught_up):
-        log.info("records: not caught up yet; going on after the next minute's tick")
-        now = clock.now()
-        clock.sleep(60 - now.second - now.microsecond / 1_000_000 + TICK_HEAD_START)
-        waited = 0
-        while (next_outcome := _records_pass(config, clock)) is None and (
-                waited < LOCK_WAIT_SECONDS):
+    outcome, busy_since, gave_up = None, None, False
+    while True:
+        if _seconds_into_minute(clock) >= records.BUDGET_SECONDS:
+            clock.sleep(60 - _seconds_into_minute(clock) + TICK_HEAD_START)
+            continue
+        result = _records_pass(config, clock)
+        if result is None:
+            if outcome is None:
+                print("another run is in progress; try again in a minute", file=sys.stderr)
+                return 2
+            busy_since = clock.monotonic() if busy_since is None else busy_since
+            if clock.monotonic() - busy_since >= LOCK_WAIT_SECONDS:
+                gave_up = True
+                break
             clock.sleep(1)
-            waited += 1
-        if next_outcome is None:
-            gave_up = True
+            continue
+        outcome, busy_since = result, None
+        if outcome.errors or (outcome.lifecycle_caught_up and outcome.gaps_caught_up):
             break
-        outcome = next_outcome
+        log.info("records: not caught up yet; going on after the next minute's tick")
+        clock.sleep(60 - _seconds_into_minute(clock) + TICK_HEAD_START)
     after = records.recent_files(config.data_dir)
     for kind, label in (("hash lists", "hash lists"), ("lifecycle", "lifecycle files"),
                         ("gaps", "gap files")):
