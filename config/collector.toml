@@ -34,7 +34,7 @@ finalized_retention_days = 7
 # Each snapshot's header records these two values, and the gap step reads them
 # from there, so changing them never rewrites what earlier minutes expected.
 # Snapshots from before the header had them used 30 and 5.
-burst_before_minutes = 30
+burst_before_minutes = 180
 burst_after_minutes = 5
 
 [storage]

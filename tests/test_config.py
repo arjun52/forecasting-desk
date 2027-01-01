@@ -11,6 +11,8 @@ def test_shipped_config_loads():
     assert len(config.series) == 12
     assert config.per_second == 1.0
     assert config.data_dir == REPO
+    # One-minute snapshots from 3 hours before a close until 5 minutes after.
+    assert (config.burst_before_minutes, config.burst_after_minutes) == (180, 5)
 
 
 @pytest.mark.parametrize("old, new", [
